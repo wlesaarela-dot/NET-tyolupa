@@ -6,6 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const { q, DATA_DIR } = require('./db');
 const S = require('./services');
+const NK = require('./net-kinds');
 const { nowIso, notify, orgUsers, audit, emit, RuleError } = S;
 
 const app = express();
@@ -209,7 +210,7 @@ app.get('/api/me', auth, (req, res) => {
   const unread = q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, req.user.id).n;
   const prefs = userPrefs(req.user);
   const departments = q.all(`SELECT id,name FROM departments WHERE org_id=? ORDER BY name`, isCustomer(req.user) ? org.id : 0);
-  res.json({ user: { ...publicUser(req.user), prefs }, org, departments, unread, vapidKey: S.VAPID.publicKey, dev: DEV_MODE });
+  res.json({ user: { ...publicUser(req.user), prefs }, org, departments, unread, vapidKey: S.VAPID.publicKey, dev: DEV_MODE, net_kinds: NK.catalog() });
 });
 // Omat näkymäasetukset (osastovalinta)
 app.put('/api/me/prefs', auth, (req, res) => {
@@ -618,6 +619,12 @@ function netDetails(n) {
         FROM net_points np LEFT JOIN equipment e ON e.id=np.equipment_id
         LEFT JOIN users ui ON ui.id=np.isolated_by LEFT JOIN users uv ON uv.id=np.verified_by LEFT JOIN users ur ON ur.id=np.removed_by
         WHERE net_id=? ORDER BY seq, np.id`, n.id);
+  for (const pt of points) {
+    pt.group = NK.KINDS[pt.kind]?.group || 'muu';
+    pt.measures = NK.parseMeasures(pt.measures);
+    pt.checks = NK.fieldChecks(pt);
+    pt.restore = NK.restoreText(pt);
+  }
   for (const pt of points)
     pt.photos = q.all(`SELECT f.id, f.original_name, f.mime, f.created_at, u.name uploader FROM net_point_photos pp JOIN files f ON f.id=pp.file_id
       LEFT JOIN users u ON u.id=f.uploaded_by WHERE pp.point_id=? ORDER BY pp.created_at`, pt.id);
@@ -677,8 +684,8 @@ function copyNet(src, user, asTemplate, templateName, over = {}) {
     const id = r.lastInsertRowid;
     let seq = 0;
     for (const pt of q.all(`SELECT * FROM net_points WHERE net_id=? ORDER BY seq, id`, src.id))
-      q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,manual_valve,note) VALUES (?,?,?,?,?,?,?,?,?)`,
-        id, ++seq, pt.equipment_id, pt.point, pt.energy_type, pt.method, asTemplate ? pt.lock_no : null, pt.manual_valve, pt.note);
+      q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,manual_valve,note,kind,setting,normal_pos,measures) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        id, ++seq, pt.equipment_id, pt.point, pt.energy_type, pt.method, asTemplate ? pt.lock_no : null, pt.manual_valve, pt.note, pt.kind, pt.setting, pt.normal_pos, pt.measures);
     for (const f of q.all(`SELECT file_id FROM net_files WHERE net_id=?`, src.id)) q.run(`INSERT INTO net_files VALUES (?,?)`, id, f.file_id);
     return id;
   });
@@ -733,7 +740,7 @@ api.get('/nets/library', need(isCustomer), wrap((req, res) => {
       FROM net_forms n LEFT JOIN plants pl ON pl.id=n.plant_id LEFT JOIN equipment eq ON eq.id=n.equipment_id LEFT JOIN users u ON u.id=n.created_by
       WHERE ${where.join(' AND ')} ORDER BY (n.status='template') DESC, n.created_at DESC LIMIT 100`, ...p);
   for (const n of nets) {
-    n.points = q.all(`SELECT np.seq, np.point, np.energy_type, np.method, np.manual_valve, e.position eq_position
+    n.points = q.all(`SELECT np.seq, np.point, np.energy_type, np.method, np.manual_valve, np.kind, e.position eq_position
       FROM net_points np LEFT JOIN equipment e ON e.id=np.equipment_id WHERE np.net_id=? ORDER BY np.seq, np.id`, n.id);
   }
   res.json(nets);
@@ -770,14 +777,21 @@ api.delete('/nets/:id', need(isPlanner), wrap((req, res) => {
 api.post('/nets/:id/points', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
   if (!['draft', 'isolating', 'template'].includes(n.status)) fail('Valmiiksi merkittyyn NET-kaavakkeeseen ei voi lisätä kohtia');
-  const { energy_type, method, lock_no, equipment_id, note, manual_valve } = req.body;
+  const { lock_no, equipment_id, note } = req.body;
+  // Lukituspisteen tyyppi (Käyttö / Sähkö / Automaatio): tyypin omat kentät tarkistetaan, erotustapa muodostetaan niistä
+  let typed;
+  try { typed = NK.normalize(req.body); } catch (e) { fail(e.message); }
+  const { energy_type, method } = typed || req.body;
   if (!energy_type || !method) fail('Energiamuoto ja erotustapa vaaditaan');
+  // Käsiventtiilistä otetaan todistuskuva oletuksena
+  const manual_valve = req.body.manual_valve ?? (typed && NK.KINDS[typed.kind].photo);
   // Erotuskohdan nimi on valinnainen: tyhjänä käytetään laitetta, muuten erotustapaa
   const eq = equipment_id ? q.get(`SELECT e.position, e.name FROM equipment e JOIN plants p ON p.id=e.plant_id WHERE e.id=? AND p.org_id=?`, equipment_id, req.user.org_id) : null;
-  const point = String(req.body.point || '').trim() || (eq ? `${eq.position} ${eq.name}`.trim() : method);
+  const point = String(req.body.point || '').trim() || (eq ? `${eq.position} ${eq.name}`.trim() : typed && !NK.KINDS[typed.kind].free ? NK.KINDS[typed.kind].label : method);
   const seq = (q.get(`SELECT MAX(seq) m FROM net_points WHERE net_id=?`, n.id).m || 0) + 1;
-  q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,manual_valve,note) VALUES (?,?,?,?,?,?,?,?,?)`,
-    n.id, seq, equipment_id || null, point, energy_type, method, lock_no || null, manual_valve ? 1 : 0, note || null);
+  q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,manual_valve,note,kind,setting,normal_pos,measures) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    n.id, seq, equipment_id || null, point, energy_type, method, lock_no || null, manual_valve ? 1 : 0, note || null,
+    typed?.kind || null, typed?.setting || null, typed?.normal_pos || null, typed?.measures || null);
   netChanged(n);
   res.json(netDetails(n));
 }));
@@ -795,6 +809,12 @@ api.put('/nets/:id/points/:pid', need(isCustomer), wrap((req, res) => {
   }
   if (newLock !== undefined) b.lock_no = newLock;
   if (['draft', 'isolating', 'template'].includes(n.status) && isPlanner(req.user)) {
+    if (['kind', 'setting', 'normal_pos', 'measures'].some((f) => b[f] !== undefined)) {
+      let typed;
+      try { typed = NK.normalize(b, { ...pt, measures: NK.parseMeasures(pt.measures) }); } catch (e) { fail(e.message); }
+      if (typed) Object.assign(b, typed);
+      q.run(`UPDATE net_points SET kind=?, setting=?, normal_pos=?, measures=? WHERE id=?`, typed?.kind || null, typed?.setting || null, typed?.normal_pos || null, typed?.measures || null, pt.id);
+    }
     q.run(`UPDATE net_points SET point=?, energy_type=?, method=?, lock_no=?, equipment_id=?, note=?, seq=?, manual_valve=? WHERE id=?`,
       b.point ?? pt.point, b.energy_type ?? pt.energy_type, b.method ?? pt.method, b.lock_no === undefined ? pt.lock_no : b.lock_no, b.equipment_id ?? pt.equipment_id, b.note ?? pt.note, b.seq ?? pt.seq,
       b.manual_valve === undefined ? pt.manual_valve : (b.manual_valve ? 1 : 0), pt.id);
@@ -915,6 +935,13 @@ api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
     const skipped = pt.manual_valve && !photos;
     if (skipped && S.orgSettings(n.org_id).netPhotoPolicy === 'required') fail('Käsiventtiilistä vaaditaan todistuskuva ennen kuittausta');
     if (skipped && !req.body.skip_photo) fail('Käsiventtiilistä suositellaan vahvasti todistuskuvaa. Ota kuva tai vahvista kuittaus ilman kuvaa.');
+    // Tyypitetyn kohdan kuittauslista: jokainen toimenpide rastitetaan (esim. venttiili KIINNI-asennossa, lukko kiinni, nollaenergia todettu)
+    const need = NK.fieldChecks(pt);
+    if (need.length) {
+      const got = new Set(Array.isArray(req.body.checks) ? req.body.checks : []);
+      const missing = need.filter((c) => !got.has(c));
+      if (missing.length) fail('Kuittaa ensin kaikki toimenpiteet: ' + missing.join(', '));
+    }
     setLock();
     q.run(`UPDATE net_points SET status='verified', isolated_by=COALESCE(isolated_by,?), isolated_at=COALESCE(isolated_at,?), verified_by=?, verified_at=?, photo_skipped=? WHERE id=?`,
       uid, now, uid, now, skipped ? 1 : 0, pt.id);
@@ -946,7 +973,8 @@ api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
     }
   }
   const lockInfo = ['complete', 'isolate'].includes(a) ? q.get(`SELECT lock_no, lock_uid, lock_source FROM net_points WHERE id=?`, pt.id) : {};
-  audit(req.user, 'net_point', pt.id, a, { net: n.id, ...lockInfo, ...(a === 'complete' && req.body.skip_photo ? { photo_skipped: true } : {}) });
+  audit(req.user, 'net_point', pt.id, a, { net: n.id, ...lockInfo, ...(a === 'complete' && req.body.skip_photo ? { photo_skipped: true } : {}),
+    ...(a === 'complete' && NK.fieldChecks(pt).length ? { checks: NK.fieldChecks(pt) } : {}) });
   netChanged(n);
   res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
 }));

@@ -51,20 +51,23 @@ const oldNet = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number
   cust, plant, p101, `NET-${year}-0001`, 'Syöttövesipumppu 1 tiivisteen vaihto', 'Pumppu erotettu sähköstä ja prosessista.', 'released', ins, ins, iso(-24 * 40), op, iso(-24 * 40), op, iso(-24 * 38), iso(-24 * 41)).lastInsertRowid;
 const net = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number,title,description,status,created_by,sent_by,sent_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
   cust, plant, p101, `NET-${year}-0002`, 'Syöttövesipumppu 1 laakerinvaihto', 'Pumppu erotetaan sähköstä ja prosessista.', 'isolating', ins, ins, iso(-2)).lastInsertRowid;
+// Lukituspisteet NET-lomakkeen ryhmittäin (Käyttö / Sähkö / Automaatio), ks. server/net-kinds.js
+const NK = require('./net-kinds');
 const POINTS = [
-  [p101, 'Moottorilähtö M1, kytkin Q1 (MCC-1)', 'Sähkö', 'Lukitus + jännitteettömyyden toteaminen', 0],
-  [p101, 'Imuventtiili 310-V-101', 'Paine', 'Venttiilin lukitus kiinni', 1],
-  [p101, 'Painepuolen venttiili 310-V-102', 'Paine', 'Venttiilin lukitus kiinni', 1],
-  [p101, 'Tyhjennysventtiili 310-V-103', 'Paine / lämpö', 'Auki ja paineettomuuden toteaminen', 1],
-];
-POINTS.forEach(([equipment, point, energy, method, manual], i) => q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,manual_valve,lock_no,status,isolated_by,isolated_at,verified_by,verified_at,removed_by,removed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-  oldNet, i + 1, equipment, point, energy, method, manual, `L-${100 + i + 1}`, 'removed', op, iso(-24 * 40), op, iso(-24 * 40), op, iso(-24 * 38)));
-// Käynnissä oleva lukitus: kaksi ensimmäistä kohtaa kuitattu tabletilla
-POINTS.forEach(([equipment, point, energy, method, manual], i) => {
-  const done = i < 2;
-  q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,manual_valve,lock_no,status,isolated_by,isolated_at,verified_by,verified_at,photo_skipped) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    net, i + 1, equipment, point, energy, method, manual, done ? `L-${100 + i + 1}` : null, done ? 'verified' : 'pending',
-    done ? op : null, done ? iso(-1) : null, done ? op : null, done ? iso(-1) : null, done && manual ? 1 : 0);
+  [p101, 'Turvakytkin 310-P-101 (pumpun vieressä)', { kind: 'turvakytkin' }],
+  [p101, 'Moottorilähtö M1, pääkytkin Q1 (MCC-1)', { kind: 'paakytkin' }],
+  [p101, 'Imuventtiili 310-V-101', { kind: 'kasiventtiili', setting: 'kiinni', normal_pos: 'auki' }],
+  [p101, 'Painepuolen venttiili 310-V-102', { kind: 'kasiventtiili', setting: 'kiinni', normal_pos: 'auki' }],
+  [p101, 'Minimivirtausventtiili 310-FV-104', { kind: 'automaatio', measures: ['mek', 'paine'], setting: 'kiinni' }],
+  [p101, 'Tyhjennysventtiili 310-V-103', { kind: 'kasiventtiili', setting: 'auki', normal_pos: 'kiinni' }],
+].map(([e, point, b]) => [e, point, NK.normalize(b)]);
+const insPoint = (netId, i, e, point, t, extra) => q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,kind,setting,normal_pos,measures,manual_valve,lock_no,status,isolated_by,isolated_at,verified_by,verified_at,removed_by,removed_at,photo_skipped) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  netId, i + 1, e, point, t.energy_type, t.method, t.kind, t.setting, t.normal_pos, t.measures, NK.KINDS[t.kind].photo ? 1 : 0, ...extra);
+POINTS.forEach(([e, point, t], i) => insPoint(oldNet, i, e, point, t, [`L-${100 + i + 1}`, 'removed', op, iso(-24 * 40), op, iso(-24 * 40), op, iso(-24 * 38), 0]));
+// Käynnissä oleva lukitus: kolme ensimmäistä kohtaa kuitattu tabletilla
+POINTS.forEach(([e, point, t], i) => {
+  const done = i < 3;
+  insPoint(net, i, e, point, t, [done ? `L-${100 + i + 1}` : null, done ? 'verified' : 'pending', done ? op : null, done ? iso(-1) : null, done ? op : null, done ? iso(-1) : null, null, null, done && NK.KINDS[t.kind].photo ? 1 : 0]);
 });
 // Lukkorekisteri: lukkojen avainten NFC-tagit L-101…L-110 (esimerkkitunnisteet)
 for (let i = 1; i <= 10; i++)
@@ -72,7 +75,8 @@ for (let i = 1; i <= 10; i++)
 // Insinöörin luonnos, ei vielä lähetetty kentälle
 const draft = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number,title,status,created_by) VALUES (?,?,?,?,?,?,?)`,
   cust, plant, t01, `NET-${year}-0003`, 'Lauhdesäiliön tarkastus', 'draft', ins).lastInsertRowid;
-q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,manual_valve) VALUES (?,?,?,?,?,?,?)`, draft, 1, t01, 'Tuloventtiili 320-V-001', 'Paine', 'Venttiilin lukitus kiinni', 1);
+insPoint(draft, 0, t01, 'Tuloventtiili 320-V-001', NK.normalize({ kind: 'kasiventtiili', setting: 'kiinni', normal_pos: 'auki' }), [null, 'pending', null, null, null, null, null, null, 0]);
+insPoint(draft, 1, t01, 'Lauhdepumpun syöttö, katkaisija F12', NK.normalize({ kind: 'katkaisija' }), [null, 'pending', null, null, null, null, null, null, 0]);
 
 const permit = q.run(`INSERT INTO permits (org_id,plant_id,equipment_id,contractor_id,number,type,work_number,title,description,location,valid_from,valid_to,requires_net,net_id,status,created_by,checklist) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   cust, plant, p101, cont, `TL-${new Date().getFullYear()}-0001`, 'general', 'WO-24017', 'Syöttövesipumpun laakerinvaihto', 'Vaihdetaan pumpun NDE- ja DE-laakerit.', 'Pumppuhalli, taso 0',

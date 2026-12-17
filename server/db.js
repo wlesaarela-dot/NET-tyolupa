@@ -249,6 +249,11 @@ addColumn('net_points', 'photo_skipped', 'INTEGER NOT NULL DEFAULT 0');
 // Lukon tunnistus: NFC-tagin UID ja tapa ('nfc' = luettu tagista, 'manual' = syötetty käsin)
 addColumn('net_points', 'lock_uid', 'TEXT');
 addColumn('net_points', 'lock_source', 'TEXT');
+// NET-lomakkeen lukituspisteen tyyppi (server/net-kinds.js): ryhmä Käyttö/Sähkö/Automaatio ja tyypin omat kentät
+addColumn('net_points', 'kind', 'TEXT');        // turvakytkin, kasiventtiili, paakytkin, automaatio, muu ... (NULL = vanha kohta)
+addColumn('net_points', 'setting', 'TEXT');     // erotusasento: auki / kiinni (venttiilit)
+addColumn('net_points', 'normal_pos', 'TEXT');  // käsiventtiilin normaaliasento: auki / kiinni
+addColumn('net_points', 'measures', 'TEXT');    // automaatio: JSON ["liitin","mek","paine","pakko"]
 // Osastot: laitteelle (periytyy alalaitteille), työluvalle ja NET-listalle; käyttäjän näkymäasetukset
 addColumn('equipment', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');
 addColumn('permits', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');
