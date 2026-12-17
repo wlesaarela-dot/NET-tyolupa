@@ -1,4 +1,4 @@
-// TYÖLUPA service worker: sovelluskuoren välimuisti ja push-ilmoitukset
+// LOCKOUT service worker: sovelluskuoren välimuisti ja push-ilmoitukset
 const CACHE = 'tyolupa-v5';
 // Kaikki polut suhteessa service workerin sijaintiin, jotta sovellus toimii myös alipolussa (esim. /NET/)
 const BASE = new URL('./', self.location).pathname;
@@ -16,8 +16,8 @@ self.addEventListener('fetch', (e) => {
 });
 self.addEventListener('push', (e) => {
   let d = {};
-  try { d = e.data.json(); } catch { d = { title: 'TYÖLUPA', body: e.data?.text() }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'TYÖLUPA', {
+  try { d = e.data.json(); } catch { d = { title: 'LOCKOUT', body: e.data?.text() }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'LOCKOUT', {
     body: d.body || '', icon: BASE + 'icon-192.png', badge: BASE + 'icon-192.png', tag: d.link || undefined,
     requireInteraction: d.level === 'danger', vibrate: d.level === 'danger' ? [300, 100, 300, 100, 300] : [100],
     data: { link: d.link || '#/' },

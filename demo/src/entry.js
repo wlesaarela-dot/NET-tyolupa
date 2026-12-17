@@ -1,4 +1,4 @@
-// TYÖLUPA-demo: käynnistää oikean palvelinkoodin selaimessa ja sen päälle oikean käyttöliittymän (public/app.js)
+// LOCKOUT-demo: käynnistää oikean palvelinkoodin selaimessa ja sen päälle oikean käyttöliittymän (public/app.js)
 const initSqlJs = require('sql.js/dist/sql-wasm.js');
 const wasmBinary = require('sql.js/dist/sql-wasm.wasm');
 const host = require('./server-host');
@@ -224,7 +224,7 @@ async function start() {
   store.SQL = SQL;
   host.load();
   if (fresh) {
-    require('../../server/seed.js');
+    require('../../server/seed.js')();
     require('./seed-extra')();
   }
   store.onWrite = scheduleSave;
