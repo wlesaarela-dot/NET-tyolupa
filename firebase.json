@@ -2,11 +2,34 @@
   "hosting": {
     "public": "build/hosting",
     "rewrites": [
-      { "source": "/api/**", "run": { "serviceId": "tyolupa", "region": "europe-north1" } }
+      {
+        "source": "/api/**",
+        "run": {
+          "serviceId": "tyolupa",
+          "region": "europe-north1"
+        }
+      }
     ],
     "headers": [
-      { "source": "**/*.@(html|js|css|webmanifest)", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] },
-      { "source": "**/*.@(png|svg)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400" }] }
-    ]
+      {
+        "source": "**/*.@(html|js|css|webmanifest)",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "**/*.@(png|svg)",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=86400"
+          }
+        ]
+      }
+    ],
+    "redirects": []
   }
 }
