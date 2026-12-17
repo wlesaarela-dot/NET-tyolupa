@@ -266,6 +266,32 @@ addColumn('net_forms', 'planned_end', 'TEXT');
 addColumn('net_forms', 'scheduled_by', 'INTEGER REFERENCES users(id)');
 addColumn('net_forms', 'scheduled_at', 'TEXT');
 addColumn('net_forms', 'end_warned', 'INTEGER NOT NULL DEFAULT 0'); // muistutus ohitetusta purkuajasta lähetetty
+// Sähköalan ammattilainen: saa sähkötyön LMRA:n (sähkötilat on suljettu muilta)
+addColumn('users', 'electrical_pro', 'INTEGER NOT NULL DEFAULT 0');
+// Työluvan kuittaukset: työntekijä kuittaa oman osuutensa (self), työnjohtaja koko ryhmän (group).
+// LMRA: työntekijän oma viime hetken vaaranarviointi ennen työn aloitusta (general / electrical).
+db.exec(`
+CREATE TABLE IF NOT EXISTS permit_acks (
+  id INTEGER PRIMARY KEY,
+  permit_id INTEGER NOT NULL REFERENCES permits(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  scope TEXT NOT NULL CHECK (scope IN ('self','group')),
+  role TEXT,
+  signature TEXT,
+  at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS permit_lmras (
+  id INTEGER PRIMARY KEY,
+  permit_id INTEGER NOT NULL REFERENCES permits(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL CHECK (kind IN ('general','electrical')),
+  form TEXT NOT NULL DEFAULT '{}',
+  signature TEXT,
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS permit_acks_permit ON permit_acks(permit_id);
+CREATE INDEX IF NOT EXISTS permit_lmras_permit ON permit_lmras(permit_id);
+`);
 // Uusi rooli 'engineer' (tuotannon insinööri): SQLite ei osaa muuttaa CHECK-ehtoa, joten
 // users-taulu rakennetaan uudelleen (SQLiten ohjeen mukainen 12 askeleen menettely).
 {
