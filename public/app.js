@@ -54,7 +54,7 @@ const tag = (label, cls) => `<span class="tag ${cls}">${esc(label)}</span>`;
 const PERMIT_TYPES = { general: 'Yleinen työlupa', hot: 'Tulityölupa', tank: 'Säiliötyölupa', excavation: 'Kaivuutyölupa' };
 const PERMIT_ICON = { general: '🛠', hot: '🔥', tank: '🛢', excavation: '⛏' };
 const PERMIT_STATUS = { draft: ['Odottaa myöntämistä', 'info'], waiting_net: ['Odottaa NET-tilaa', 'violet'], approved: ['Voimassa', 'ok'], completed: ['Kuitattu valmiiksi', 'muted'], cancelled: ['Peruttu', 'muted'], template: ['Pohja', 'muted'] };
-const NET_STATUS = { draft: ['Luonnos', 'info'], isolating: ['Lukitus käynnissä', 'warn'], ready: ['NET-tila valmis', 'ok'], release_requested: ['Purkuilmoitus lähetetty', 'danger'], releasing: ['Purku käynnissä', 'danger'], released: ['Purettu', 'muted'], template: ['Pohja', 'muted'] };
+const NET_STATUS = { draft: ['Luonnos', 'info'], isolating: ['Lukitus käynnissä', 'warn'], ready: ['NET-tila valmis', 'ok'], release_requested: ['Purkupyyntö lähetetty', 'danger'], releasing: ['Purku käynnissä', 'danger'], released: ['Purettu', 'muted'], template: ['Pohja', 'muted'] };
 const POINT_STATUS = { pending: ['Odottaa lukitusta', 'muted'], isolated: ['Lukittu', 'warn'], verified: ['0-energia varmistettu', 'ok'], removed: ['Lukitus poistettu', 'info'] };
 const SITE_STATUS = { pending: ['Odottaa käsittelyä', 'warn'], approved: ['Hyväksytty', 'ok'], rejected: ['Hylätty', 'danger'], revoked: ['Peruttu', 'muted'] };
 const HOUR_STATUS = { submitted: ['Odottaa kuittausta', 'warn'], approved: ['Kuitattu', 'ok'], rejected: ['Hylätty', 'danger'] };
@@ -79,7 +79,7 @@ const isAdmin = () => role() === 'admin';
 const isContractorAdmin = () => role() === 'contractor_admin';
 
 // ======================= Teema =======================
-function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); $('meta[name=theme-color]').content = t === 'dark' ? '#0f1216' : '#f3f5f8'; }
+function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); $('meta[name=theme-color]').content = t === 'dark' ? '#1e1f21' : '#f3f5f8'; }
 const themeSwitch = () => `<label class="switch"><input type="checkbox" id="themeToggle" ${document.documentElement.dataset.theme === 'dark' ? 'checked' : ''}><span class="tr"></span><span>Tumma tila</span></label>`;
 function bindTheme(root = document) { const t = $('#themeToggle', root); if (t) t.onchange = () => setTheme(t.checked ? 'dark' : 'light'); }
 
@@ -329,7 +329,7 @@ function pushPrompt() {
     $('#pushYes')?.addEventListener('click', enablePush);
     $('#pushNo')?.addEventListener('click', () => { localStorage.setItem('pushDismissed', '1'); $('#pushAlert').remove(); });
   });
-  return `<div class="alert info" id="pushAlert">Ota push-ilmoitukset käyttöön, niin saat tiedon NET-tilan purkuilmoituksista ja vanhenevista luvista myös sovelluksen ollessa kiinni.
+  return `<div class="alert info" id="pushAlert">Ota push-ilmoitukset käyttöön, niin saat tiedon NET-tilan purkupyynnöistä ja vanhenevista luvista myös sovelluksen ollessa kiinni.
     <div class="actions" style="margin-top:.5rem"><button class="btn small primary" id="pushYes">Ota käyttöön</button><button class="btn small ghost" id="pushNo">Ei nyt</button></div></div>`;
 }
 
@@ -432,7 +432,7 @@ async function viewPermitForm(id, query) {
   const loadEq = async () => {
     const pid = $('#pplant').value;
     const eqs = pid ? await api(`api/plants/${pid}/equipment`) : [];
-    $('#peq').innerHTML = '<option value="">–</option>' + eqs.map((e) => `<option value="${e.id}" ${sel(e.id, p.equipment_id)}>${esc(e.position)} ${esc(e.name)}</option>`).join('');
+    $('#peq').innerHTML = '<option value="">–</option>' + eqOptions(eqs, p.equipment_id);
   };
   const toggleNet = () => { const s = $('#netsel'); if (s) s.style.display = $('#reqnet').checked ? '' : 'none'; };
   $('#ptype').onchange = renderChecklist; $('#pplant').onchange = loadEq; $('#reqnet').onchange = toggleNet;
@@ -473,7 +473,7 @@ async function viewPermit(id, _, soft) {
   const cl = CHECKLISTS[p.type];
   (soft ? keepScroll : main)(`<div class="topbar"><h1>${PERMIT_ICON[p.type]} ${esc(p.number || p.template_name || '')} ${esc(p.title)}</h1>${permitStatusTag(p)}</div>
     ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä työtä ole kuitattu valmiiksi.</b> Kuittaa työ valmiiksi tai jatka voimassaoloa.</div>` : ''}
-    ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkuilmoituksen.</b> Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.</div>` : ''}
+    ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkupyynnön.</b> Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.</div>` : ''}
     ${p.blockers.length ? `<div class="alert ${p.status === 'waiting_net' ? 'warn' : 'info'}"><b>${p.status === 'waiting_net' ? 'Työlupa odottaa NET-tilaa.' : 'Ennen myöntämistä:'}</b><ul>${p.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
     <div class="actions" style="margin-bottom:1rem">
       ${isManager() && ['draft', 'waiting_net'].includes(p.status) ? `<button class="btn ok big" id="approve" ${p.blockers.length ? 'disabled' : ''}>✔ Myönnä työlupa</button>` : ''}
@@ -571,12 +571,12 @@ async function viewNet(id, _, soft) {
     <div class="net-banner ${n.status}">${esc(NET_STATUS[n.status][0])}
       <div style="flex:1"><div class="progress"><div style="width:${total ? Math.round(((n.status === 'released' || n.status === 'releasing' ? n.points.filter((p) => p.status === 'removed').length : verified) / total) * 100) : 0}%"></div></div></div>
       <span class="small">${n.status === 'releasing' || n.status === 'released' ? `${n.points.filter((p) => p.status === 'removed').length}/${total} poistettu` : `${verified}/${total} varmistettu`}</span></div>
-    ${n.status === 'release_requested' ? `<div class="alert danger"><b>Purkuilmoitus:</b> ${esc(n.release_reason)}<br><span class="small">${esc(n.release_requested_by_name)}, ${fmt(n.release_requested_at)}</span></div>` : ''}
+    ${n.status === 'release_requested' ? `<div class="alert danger"><b>Purkupyyntö:</b> ${esc(n.release_reason)}<br><span class="small">${esc(n.release_requested_by_name)}, ${fmt(n.release_requested_at)}</span></div>` : ''}
     ${releasing && n.release_blockers.length ? `<div class="alert warn"><b>NET-tilaa ei voi purkaa ennen kuin työt on kuitattu valmiiksi:</b><ul>${n.release_blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
     <div class="actions" style="margin-bottom:1rem">
       ${canField && ['draft', 'isolating'].includes(n.status) ? `<button class="btn ok big" id="ready" ${total && verified === total ? '' : 'disabled'}>✔ Merkitse NET-tila valmiiksi</button>` : ''}
-      ${isManager() && n.status === 'ready' ? '<button class="btn danger big" id="relreq">📣 Lähetä purkuilmoitus</button>' : ''}
-      ${isManager() && n.status === 'release_requested' ? '<button class="btn" id="relcancel">Peru purkuilmoitus</button>' : ''}
+      ${isManager() && n.status === 'ready' ? '<button class="btn danger big" id="relreq">📣 Lähetä purkupyyntö</button>' : ''}
+      ${isManager() && n.status === 'release_requested' ? '<button class="btn" id="relcancel">Peru purkupyyntö</button>' : ''}
       ${isManager() && n.status !== 'template' ? '<button class="btn" id="tpl">Tallenna pohjaksi</button>' : ''}
       <button class="btn" onclick="print()">Tulosta</button>
       ${isManager() && ['draft', 'template'].includes(n.status) ? '<button class="btn danger" id="del">Poista</button>' : ''}
@@ -595,7 +595,7 @@ async function viewNet(id, _, soft) {
         </div>`).join('') || '<p class="muted">Ei erotuskohtia. Lisää kohdat alla.</p>'}</div>
         ${canEdit ? `<form class="panel" id="ptf" style="margin-top:1rem"><h3>Lisää erotuskohta</h3>
           <div class="grid cols-2">
-            <div class="field"><label>Laite / positio</label><select name="equipment_id" id="pteq"><option value="">–</option>${eqs.map((e) => `<option value="${e.id}" data-energy="${esc(e.energy_sources)}">${esc(e.position)} ${esc(e.name)}</option>`).join('')}</select><div class="hint" id="eqhint"></div></div>
+            <div class="field"><label>Laite / positio</label><select name="equipment_id" id="pteq"><option value="">–</option>${eqOptions(eqs, '', (e) => `data-energy="${esc(e.energy_sources)}"`)}</select><div class="hint" id="eqhint"></div></div>
             <div class="field"><label>Erotuskohta</label><input name="point" required placeholder="esim. Moottorilähtö M1, kytkin Q1"></div>
             <div class="field"><label>Energiamuoto</label><select name="energy_type">${ENERGY.map((x) => `<option>${x}</option>`).join('')}</select></div>
             <div class="field"><label>Erotustapa</label><select name="method">${METHODS.map((x) => `<option>${x}</option>`).join('')}</select></div>
@@ -631,7 +631,7 @@ async function viewNet(id, _, soft) {
   $('#pteq')?.addEventListener('change', (e) => { $('#eqhint').textContent = e.target.selectedOptions[0]?.dataset.energy ? 'Energialähteet: ' + e.target.selectedOptions[0].dataset.energy : ''; });
   $('#ptf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api(`api/nets/${id}/points`, { method: 'POST', body: formData(e.target) }), 'Kohta lisätty')) reload(); });
   $('#ready')?.addEventListener('click', async () => { if (confirm('Merkitäänkö NET-tila valmiiksi? Kaikki kohdat on lukittu ja nollaenergia varmistettu.') && await act(() => api(`api/nets/${id}/ready`, { method: 'POST' }), 'NET-tila valmis')) reload(); });
-  $('#relreq')?.addEventListener('click', async () => { const reason = prompt('Purkuilmoituksen syy (lähetetään push-ilmoituksena työntekijöille)'); if (reason && await act(() => api(`api/nets/${id}/release-request`, { method: 'POST', body: { reason } }), 'Purkuilmoitus lähetetty')) reload(); });
+  $('#relreq')?.addEventListener('click', async () => { const reason = prompt('Purkupyynnön syy (lähetetään push-ilmoituksena työntekijöille)'); if (reason && await act(() => api(`api/nets/${id}/release-request`, { method: 'POST', body: { reason } }), 'Purkupyyntö lähetetty')) reload(); });
   $('#relcancel')?.addEventListener('click', async () => { if (await act(() => api(`api/nets/${id}/release-cancel`, { method: 'POST' }))) reload(); });
   $('#tpl')?.addEventListener('click', async () => { const name = prompt('Pohjan nimi', n.title); if (name) await act(() => api(`api/nets/${id}/save-template`, { method: 'POST', body: { name } }), 'Pohja tallennettu'); });
   $('#del')?.addEventListener('click', async () => { if (confirm('Poistetaanko?') && await act(() => api(`api/nets/${id}`, { method: 'DELETE' }), 'Poistettu')) location.hash = n.status === 'template' ? '#/templates' : '#/nets'; });
@@ -675,6 +675,61 @@ async function viewPlants() {
       <div class="field"><label>Kuvaus</label><input name="description"></div><button class="btn primary">Lisää</button></form>` : ''}`);
   $('#plf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/plants', { method: 'POST', body: formData(e.target) }), 'Laitos lisätty')) viewPlants(); });
 }
+// ---------- Laiterakenne puuna ----------
+/** Järjestää laitteet puujärjestykseen: [{ e, depth, kids }] (orvot juureen) */
+function eqTree(eqs) {
+  const byParent = {}, ids = new Set(eqs.map((e) => e.id));
+  eqs.forEach((e) => (byParent[ids.has(e.parent_id) ? e.parent_id : 0] ||= []).push(e));
+  const out = [], seen = new Set();
+  const walk = (pid, depth) => (byParent[pid] || []).forEach((e) => {
+    if (seen.has(e.id)) return; seen.add(e.id);
+    out.push({ e, depth, kids: (byParent[e.id] || []).length });
+    walk(e.id, depth + 1);
+  });
+  walk(0, 0);
+  return out;
+}
+/** Valintalista laitteista sisennettynä puuksi */
+const eqOptions = (eqs, cur, attrs = () => '') => eqTree(eqs).map(({ e, depth }) =>
+  `<option value="${e.id}" ${sel(e.id, cur)} ${attrs(e)}>${'\u00a0\u00a0\u00a0'.repeat(depth)}${depth ? '└ ' : ''}${esc(e.position)} ${esc(e.name)}</option>`).join('');
+/** Kaikki laitteen jälkeläiset (estää silmukan yläposition valinnassa) */
+function eqDescendants(eqs, id) {
+  const out = new Set([id]);
+  let grew = true;
+  while (grew) { grew = false; eqs.forEach((e) => { if (out.has(e.parent_id) && !out.has(e.id)) { out.add(e.id); grew = true; } }); }
+  return out;
+}
+const EQ_OPEN_KEY = 'eqOpen';
+const eqOpen = () => { try { return new Set(JSON.parse(sessionStorage.getItem(EQ_OPEN_KEY) || '[]')); } catch { return new Set(); } };
+const saveEqOpen = (set) => sessionStorage.setItem(EQ_OPEN_KEY, JSON.stringify([...set]));
+function eqTreeHtml(eqs) {
+  const open = eqOpen();
+  const rows = eqTree(eqs);
+  if (!rows.length) return '<p class="muted">Ei laitteita. Lisää ensimmäinen alta.</p>';
+  return `<ul class="eqtree" id="eqtree">${rows.map(({ e, depth, kids }) => `<li class="eqnode" data-id="${e.id}" data-parent="${e.parent_id || ''}" data-depth="${depth}" data-s="${esc((e.position + ' ' + e.name + ' ' + (e.type || '')).toLowerCase())}" style="--d:${depth}">
+      <button type="button" class="eqtog ${kids ? '' : 'leaf'}" data-tog="${e.id}" aria-label="${open.has(e.id) ? 'Sulje' : 'Avaa'}" aria-expanded="${open.has(e.id)}" ${kids ? '' : 'tabindex="-1"'}>${kids ? (open.has(e.id) ? '▾' : '▸') : ''}</button>
+      <a class="eqmain" href="#/equipment/${e.id}"><span class="mono">${esc(e.position)}</span> <b>${esc(e.name)}</b>${e.type ? ` <span class="muted small">· ${esc(e.type)}</span>` : ''}${kids ? ` <span class="tag muted">${kids}</span>` : ''}${e.file_count ? ` <span class="muted small">📷 ${e.file_count}</span>` : ''}
+        ${e.energy_sources ? `<div class="small muted">⚡ ${esc(e.energy_sources)}</div>` : ''}</a>
+      ${isManager() ? `<button type="button" class="btn small ghost" data-addchild="${e.id}" title="Lisää alalaite">+ Alalaite</button>` : ''}
+    </li>`).join('')}</ul>`;
+}
+/** Näyttää vain avattujen haarojen rivit; suodatuksessa osumat ja niiden ylätasot */
+function applyEqTree(filter = '') {
+  const nodes = $$('#eqtree .eqnode'); if (!nodes.length) return;
+  const byId = Object.fromEntries(nodes.map((n) => [n.dataset.id, n]));
+  const open = eqOpen();
+  const v = filter.trim().toLowerCase();
+  const show = new Set();
+  if (v) nodes.forEach((n) => { if (n.dataset.s.includes(v)) { let c = n; while (c) { show.add(c.dataset.id); c = byId[c.dataset.parent]; } } });
+  nodes.forEach((n) => {
+    let visible;
+    if (v) visible = show.has(n.dataset.id);
+    else { visible = true; let c = byId[n.dataset.parent]; while (c) { if (!open.has(Number(c.dataset.id))) { visible = false; break; } c = byId[c.dataset.parent]; } }
+    n.style.display = visible ? '' : 'none';
+    n.classList.toggle('hit', !!v && n.dataset.s.includes(v));
+  });
+}
+
 async function viewPlant(id) {
   const [plants, eqs, files] = await Promise.all([api('api/plants'), api(`api/plants/${id}/equipment`), api(`api/files?plant_id=${id}`)]);
   const p = plants.find((x) => x.id === id);
@@ -682,25 +737,70 @@ async function viewPlant(id) {
   const q = sessionStorage.getItem('eqq') || '';
   main(`<div class="topbar"><h1>🏭 ${esc(p.name)}</h1>${isAdmin() ? '<button class="btn" id="editPlant">Muokkaa</button>' : ''}</div>
     <p class="muted">${esc(p.location || '')} ${esc(p.description || '')}</p>
-    <h2>Konekanta (${eqs.length})</h2>
-    <div class="panel table-wrap"><input id="eqfilter" placeholder="Suodata positio tai nimi" style="max-width:320px;margin-bottom:.6rem" value="${esc(q)}">
-      <table><thead><tr><th>Positio</th><th>Nimi</th><th>Tyyppi</th><th>Energialähteet</th><th>Kuvia</th></tr></thead><tbody id="eqrows">
-      ${eqs.map((e) => `<tr class="click" data-href="#/equipment/${e.id}" data-s="${esc((e.position + ' ' + e.name).toLowerCase())}"><td class="mono nowrap">${esc(e.position)}</td><td>${esc(e.name)}</td><td>${esc(e.type || '')}</td><td class="small">${esc(e.energy_sources || '')}</td><td>${e.file_count || ''}</td></tr>`).join('')}
-      </tbody></table></div>
-    ${isManager() ? `<form class="panel" id="eqf"><h3>Lisää laitepositio</h3><div class="grid cols-3">
+    <h2>Laiterakenne (${eqs.length})</h2>
+    <div class="panel"><div class="actions" style="margin-bottom:.6rem"><input id="eqfilter" placeholder="Hae positio, nimi tai tyyppi" style="max-width:320px" value="${esc(q)}">
+      <button type="button" class="btn small ghost" id="eqAll">Avaa kaikki</button><button type="button" class="btn small ghost" id="eqNone">Sulje kaikki</button></div>
+      ${eqTreeHtml(eqs)}</div>
+    ${isManager() ? `<details class="panel" id="eqimp"><summary><b>Syötä laiterakenne kerralla</b> <span class="muted small">liitä esim. Excelistä</span></summary>
+      <p class="hint">Yksi laite riville: <span class="mono">Positio; Nimi; Tyyppi; Energialähteet; Yläpositio</span>. Sarakkeet erotetaan puolipisteellä tai sarkaimella (Excelistä kopioitu). Yläpositio voi olla jo konekannassa tai samassa listassa missä kohtaa tahansa. Otsikkorivi ohitetaan.</p>
+      <textarea id="eqimpText" rows="8" class="mono" placeholder="340; Jäähdytysvesijärjestelmä; Järjestelmä;;&#10;340-P-201; Jäähdytysvesipumppu; Keskipakopumppu; Sähkö 400 V; 340&#10;340-M-201; Pumpun moottori; Sähkömoottori; Sähkö 400 V; 340-P-201"></textarea>
+      <div class="actions" style="margin-top:.6rem"><button type="button" class="btn" id="eqimpPrev">Esikatsele</button><button type="button" class="btn primary" id="eqimpGo">Tuo laitteet</button></div>
+      <div id="eqimpOut"></div></details>` : ''}
+    ${isManager() ? `<form class="panel" id="eqf"><h3 id="eqfTitle">Lisää laite</h3><p class="hint" style="margin-top:-.2rem">Valitse yläpositio, niin laite tulee sen alle (esim. järjestelmä › pumppu › moottori). Ilman yläpositiota laite tulee ylimmälle tasolle.</p><div class="grid cols-3">
       <div class="field"><label>Positio</label><input name="position" required placeholder="310-P-101"></div>
       <div class="field"><label>Nimi</label><input name="name" required></div>
       <div class="field"><label>Tyyppi</label><input name="type"></div>
-      <div class="field"><label>Yläpositio</label><select name="parent_id"><option value="">–</option>${eqs.map((e) => `<option value="${e.id}">${esc(e.position)} ${esc(e.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>Yläpositio</label><select name="parent_id" id="eqparent"><option value="">– ylin taso –</option>${eqOptions(eqs, '')}</select></div>
       <div class="field" style="grid-column: span 2"><label>Energialähteet</label><input name="energy_sources" placeholder="Sähkö 400 V, paine 10 bar, …"></div></div>
       <button class="btn primary">Lisää</button></form>` : ''}
     <h2>PI-kaaviot ja dokumentit</h2>
     <div class="panel">${filesByFolder(files)}
       ${isCustomer() ? `<form id="upf" class="actions" style="margin-top:1rem"><input name="folder" list="folders" value="PI-kaaviot" style="max-width:220px"><datalist id="folders"><option>PI-kaaviot</option><option>Sähkökaaviot</option><option>Ohjeet</option></datalist>
         <input type="file" name="files" multiple accept="image/*,application/pdf,.dwg,.dxf" style="max-width:320px"><button class="btn primary">⬆ Lataa</button></form>` : ''}</div>`);
-  $('#eqfilter').oninput = (e) => { sessionStorage.setItem('eqq', e.target.value); const v = e.target.value.toLowerCase(); $$('#eqrows tr').forEach((r) => (r.style.display = r.dataset.s.includes(v) ? '' : 'none')); };
-  $('#eqfilter').dispatchEvent(new Event('input'));
-  $('#eqf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/equipment', { method: 'POST', body: { ...formData(e.target), plant_id: id } }), 'Laite lisätty')) viewPlant(id); });
+  $('#eqfilter').oninput = (e) => { sessionStorage.setItem('eqq', e.target.value); applyEqTree(e.target.value); };
+  applyEqTree(q);
+  const setOpen = (set) => { saveEqOpen(set); $$('#eqtree [data-tog]').forEach((b) => { const o = set.has(Number(b.dataset.tog)); if (!b.classList.contains('leaf')) { b.textContent = o ? '▾' : '▸'; b.setAttribute('aria-expanded', o); b.setAttribute('aria-label', o ? 'Sulje' : 'Avaa'); } }); applyEqTree($('#eqfilter').value); };
+  $$('#eqtree [data-tog]').forEach((b) => (b.onclick = () => { const s = eqOpen(), i = Number(b.dataset.tog); s.has(i) ? s.delete(i) : s.add(i); setOpen(s); }));
+  $('#eqAll').onclick = () => setOpen(new Set(eqs.map((e) => e.id)));
+  $('#eqNone').onclick = () => setOpen(new Set());
+  $$('[data-addchild]').forEach((b) => (b.onclick = () => {
+    const par = eqs.find((e) => e.id === Number(b.dataset.addchild));
+    $('#eqparent').value = b.dataset.addchild;
+    $('#eqfTitle').textContent = `Lisää laite: ${par.position} ${par.name} alle`;
+    const s = eqOpen(); s.add(par.id); saveEqOpen(s);
+    $('#eqf').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#eqf [name=position]').focus();
+  }));
+  const parseEqRows = () => $('#eqimpText').value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    .map((l) => l.split(l.includes('\t') ? '\t' : ';').map((c) => c.trim()))
+    .filter((c, i) => !(i === 0 && /^positio/i.test(c[0])))
+    .map(([position, name, type, energy_sources, parent]) => ({ position, name, type, energy_sources, parent }));
+  $('#eqimpPrev')?.addEventListener('click', () => {
+    const rows = parseEqRows(), known = new Set([...eqs.map((e) => e.position.toLowerCase()), ...rows.map((r) => (r.position || '').toLowerCase())]);
+    const kids = {}; rows.forEach((r) => (kids[(r.parent || '').toLowerCase()] ||= []).push(r));
+    const lines = []; const walk = (key, d) => (kids[key] || []).forEach((r) => { lines.push(`${'\u00a0\u00a0'.repeat(d)}${d ? '└ ' : ''}${esc(r.position)} ${esc(r.name || '')}`); walk((r.position || '').toLowerCase(), d + 1); });
+    eqs.forEach((e) => kids[e.position.toLowerCase()] && lines.push(`<span class="muted">${esc(e.position)} ${esc(e.name)} (olemassa)</span>`) && walk(e.position.toLowerCase(), 1));
+    walk('', 0);
+    const bad = rows.filter((r) => r.parent && !known.has(r.parent.toLowerCase()));
+    $('#eqimpOut').innerHTML = `<div class="alert info" style="margin-top:.6rem"><b>${rows.length} riviä</b><div class="mono small" style="margin-top:.3rem">${lines.join('<br>')}</div>
+      ${bad.length ? `<div class="alert warn" style="margin:.5rem 0 0">Tuntematon yläpositio: ${bad.map((r) => esc(`${r.position} → ${r.parent}`)).join(', ')}</div>` : ''}</div>`;
+  });
+  $('#eqimpGo')?.addEventListener('click', async () => {
+    const rows = parseEqRows();
+    if (!rows.length) return toast('Liitä ensin rivit', 'warning');
+    const r = await act(() => api(`api/plants/${id}/equipment/import`, { method: 'POST', body: { rows } }));
+    if (!r) return;
+    toast(`${r.created} laitetta lisätty`, 'success', r.skipped);
+    saveEqOpen(new Set([...eqOpen(), ...eqs.map((e) => e.id)]));
+    viewPlant(id).then(() => $('#eqAll')?.click());
+  });
+  $('#eqf')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = formData(e.target);
+    if (await act(() => api('api/equipment', { method: 'POST', body: { ...f, plant_id: id } }), 'Laite lisätty')) {
+      if (f.parent_id) { const s = eqOpen(); let c = eqs.find((x) => x.id === Number(f.parent_id)); while (c) { s.add(c.id); c = eqs.find((x) => x.id === c.parent_id); } saveEqOpen(s); }
+      viewPlant(id);
+    }
+  });
   $('#upf')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target); fd.append('plant_id', id);
@@ -724,9 +824,15 @@ function bindFileDeletes(after) {
 }
 async function viewEquipment(id) {
   const e = await api(`api/equipment/${id}`);
-  main(`<div class="topbar"><h1><span class="mono">${esc(e.position)}</span> ${esc(e.name)}</h1><a class="btn" href="#/plants/${e.plant_id}">← ${esc(e.plant_name)}</a></div>
+  const eqs = await api(`api/plants/${e.plant_id}/equipment`);
+  const path = []; { let c = eqs.find((x) => x.id === e.parent_id); while (c && path.length < 50) { path.unshift(c); c = eqs.find((x) => x.id === c.parent_id); } }
+  const kids = eqs.filter((x) => x.parent_id === e.id);
+  const banned = eqDescendants(eqs, e.id);
+  main(`<div class="crumbs small"><a href="#/plants/${e.plant_id}">${esc(e.plant_name)}</a>${path.map((c) => ` › <a href="#/equipment/${c.id}">${esc(c.position)}</a>`).join('')} › <span class="mono">${esc(e.position)}</span></div>
+    <div class="topbar"><h1><span class="mono">${esc(e.position)}</span> ${esc(e.name)}</h1><a class="btn" href="#/plants/${e.plant_id}">← ${esc(e.plant_name)}</a></div>
     <div class="grid cols-2">
       <form class="panel" id="ef"><h3>Laitetiedot</h3>
+        <div class="field"><label>Yläpositio</label><select name="parent_id" ${isManager() ? '' : 'disabled'}><option value="">– ylin taso –</option>${eqOptions(eqs.filter((x) => !banned.has(x.id)), e.parent_id)}</select></div>
         <div class="field"><label>Positio</label><input name="position" value="${esc(e.position)}" ${isManager() ? '' : 'disabled'}></div>
         <div class="field"><label>Nimi</label><input name="name" value="${esc(e.name)}" ${isManager() ? '' : 'disabled'}></div>
         <div class="field"><label>Tyyppi</label><input name="type" value="${esc(e.type)}" ${isManager() ? '' : 'disabled'}></div>
@@ -735,7 +841,19 @@ async function viewEquipment(id) {
         ${isManager() ? '<div class="actions"><button class="btn primary">Tallenna</button>' + (isAdmin() ? '<button type="button" class="btn danger" id="delEq">Poista laite</button>' : '') + '</div>' : ''}</form>
       <div class="panel"><h3>Kuvat ja dokumentit</h3><div class="gallery">${e.files.map((f) => fileTile(f, isManager() ? `<button class="btn small ghost" data-delfile="${f.id}">Poista</button>` : '')).join('') || '<p class="muted">Ei kuvia.</p>'}</div>
         ${isCustomer() ? `<label class="btn primary" style="margin-top:1rem">📷 Lisää kuvia<input type="file" id="equp" accept="image/*,application/pdf" multiple hidden></label>` : ''}</div>
-    </div>`);
+    </div>
+    <div class="panel"><h3>Alalaitteet (${kids.length})</h3>
+      ${kids.length ? `<ul class="eqtree">${kids.map((k) => `<li class="eqnode" style="--d:0"><span class="eqtog leaf"></span><a class="eqmain" href="#/equipment/${k.id}"><span class="mono">${esc(k.position)}</span> <b>${esc(k.name)}</b>${k.type ? ` <span class="muted small">· ${esc(k.type)}</span>` : ''}</a></li>`).join('')}</ul>` : '<p class="muted">Ei alalaitteita.</p>'}
+      ${isManager() ? `<form id="kidf" class="grid cols-3" style="margin-top:.8rem;align-items:end">
+        <div class="field"><label>Positio</label><input name="position" required placeholder="${esc(e.position)}-M1"></div>
+        <div class="field"><label>Nimi</label><input name="name" required></div>
+        <div class="field"><label>Tyyppi</label><input name="type"></div>
+        <div class="field" style="grid-column: span 2"><label>Energialähteet</label><input name="energy_sources"></div>
+        <div class="field"><button class="btn primary" style="width:100%">+ Lisää alalaite</button></div></form>` : ''}</div>`);
+  $('#kidf')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (await act(() => api('api/equipment', { method: 'POST', body: { ...formData(ev.target), plant_id: e.plant_id, parent_id: e.id } }), 'Alalaite lisätty')) { const s = eqOpen(); s.add(e.id); saveEqOpen(s); viewEquipment(id); }
+  });
   $('#ef').onsubmit = async (ev) => { ev.preventDefault(); if (await act(() => api(`api/equipment/${id}`, { method: 'PUT', body: formData(ev.target) }), 'Tallennettu')) viewEquipment(id); };
   $('#delEq')?.addEventListener('click', async () => { if (confirm('Poistetaanko laite ja sen kuvat?') && await act(() => api(`api/equipment/${id}`, { method: 'DELETE' }), 'Poistettu')) location.hash = `#/plants/${e.plant_id}`; });
   $('#equp')?.addEventListener('change', async (ev) => {

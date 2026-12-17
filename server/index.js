@@ -321,17 +321,60 @@ api.get('/plants/:id/equipment', wrap((req, res) => {
   if (!p || !linkedCustomerIds(req.user).includes(p.org_id)) fail('Laitosta ei löytynyt', 404);
   res.json(q.all(`SELECT e.*, (SELECT COUNT(*) FROM files f WHERE f.equipment_id=e.id) file_count FROM equipment e WHERE plant_id=? ORDER BY position`, p.id));
 }));
+// Yläposition on oltava saman laitoksen laite, eikä laite voi olla oma esivanhempansa
+function checkParent(plantId, parentId, selfId = null) {
+  if (!parentId) return null;
+  const par = q.get(`SELECT id, parent_id, plant_id FROM equipment WHERE id=?`, parentId);
+  if (!par || par.plant_id !== plantId) fail('Yläpositiota ei löytynyt tästä laitoksesta');
+  for (let c = par, n = 0; c && n < 1000; c = c.parent_id ? q.get(`SELECT id, parent_id FROM equipment WHERE id=?`, c.parent_id) : null, n++)
+    if (selfId && c.id === selfId) fail('Laitetta ei voi siirtää oman alalaitteensa alle');
+  return par.id;
+}
 const ownEquipment = (req) => {
   const e = q.get(`SELECT e.* FROM equipment e JOIN plants p ON p.id=e.plant_id WHERE e.id=? AND p.org_id=?`, req.params.id, req.user.org_id);
   if (!e) fail('Laitetta ei löytynyt', 404);
   return e;
 };
+// Laiterakenne kerralla: rivit [{ position, name, type, energy_sources, parent }], parent = yläposition positiotunnus
+api.post('/plants/:id/equipment/import', need(isManager), wrap((req, res) => {
+  const p = ownPlant(req);
+  const rows = Array.isArray(req.body.rows) ? req.body.rows.slice(0, 2000) : [];
+  if (!rows.length) fail('Ei tuotavia rivejä');
+  const out = q.tx(() => {
+    const ids = new Map(q.all(`SELECT id, position FROM equipment WHERE plant_id=?`, p.id).map((e) => [e.position.toLowerCase(), e.id]));
+    const skipped = [], seen = new Set();
+    let todo = [];
+    for (const r of rows) {
+      const pos = String(r.position || '').trim(), name = String(r.name || '').trim();
+      if (!pos || !name) { skipped.push(`${pos || '(tyhjä)'}: positio ja nimi vaaditaan`); continue; }
+      if (ids.has(pos.toLowerCase()) || seen.has(pos.toLowerCase())) { skipped.push(`${pos}: on jo konekannassa`); continue; }
+      seen.add(pos.toLowerCase());
+      todo.push({ ...r, position: pos, name, parent: String(r.parent || '').trim() });
+    }
+    let created = 0, progress = true;
+    while (todo.length && progress) {
+      progress = false;
+      const next = [];
+      for (const r of todo) {
+        if (r.parent && !ids.has(r.parent.toLowerCase())) { next.push(r); continue; }
+        const run = q.run(`INSERT INTO equipment (plant_id,parent_id,position,name,type,energy_sources) VALUES (?,?,?,?,?,?)`,
+          p.id, r.parent ? ids.get(r.parent.toLowerCase()) : null, r.position, r.name, r.type || null, r.energy_sources || null);
+        ids.set(r.position.toLowerCase(), run.lastInsertRowid); created++; progress = true;
+      }
+      todo = next;
+    }
+    for (const r of todo) skipped.push(`${r.position}: yläpositiota ${r.parent} ei löytynyt`);
+    return { created, skipped };
+  });
+  audit(req.user, 'plant', p.id, 'equipment_import', { created: out.created });
+  res.json(out);
+}));
 api.post('/equipment', need(isManager), wrap((req, res) => {
   const p = ownPlant(req);
   const { position, name, type, energy_sources, notes, parent_id } = req.body;
   if (!position || !name) fail('Positio ja nimi vaaditaan');
   const r = q.run(`INSERT INTO equipment (plant_id,parent_id,position,name,type,energy_sources,notes) VALUES (?,?,?,?,?,?,?)`,
-    p.id, parent_id || null, position, name, type || null, energy_sources || null, notes || null);
+    p.id, checkParent(p.id, parent_id), position, name, type || null, energy_sources || null, notes || null);
   res.json(q.get(`SELECT * FROM equipment WHERE id=?`, r.lastInsertRowid));
 }));
 api.get('/equipment/:id', wrap((req, res) => {
@@ -343,8 +386,9 @@ api.get('/equipment/:id', wrap((req, res) => {
 api.put('/equipment/:id', need(isManager), wrap((req, res) => {
   const e = ownEquipment(req);
   const b = req.body;
+  const parentId = 'parent_id' in b ? checkParent(e.plant_id, b.parent_id, e.id) : e.parent_id;
   q.run(`UPDATE equipment SET position=?, name=?, type=?, energy_sources=?, notes=?, parent_id=? WHERE id=?`,
-    b.position ?? e.position, b.name ?? e.name, b.type ?? e.type, b.energy_sources ?? e.energy_sources, b.notes ?? e.notes, b.parent_id ?? e.parent_id, e.id);
+    b.position ?? e.position, b.name ?? e.name, b.type ?? e.type, b.energy_sources ?? e.energy_sources, b.notes ?? e.notes, parentId, e.id);
   res.json(q.get(`SELECT * FROM equipment WHERE id=?`, e.id));
 }));
 api.delete('/equipment/:id', need((u) => u.role === 'admin'), wrap((req, res) => {
@@ -608,10 +652,10 @@ api.post('/nets/:id/ready', need(isCustomer), wrap((req, res) => {
   netChanged(n);
   res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
 }));
-// Tilaajan purkuilmoitus: push-ilmoitus luvan työntekijöille ja urakoitsijalle
+// Tilaajan purkupyyntö: push-ilmoitus luvan työntekijöille ja urakoitsijalle
 api.post('/nets/:id/release-request', need(isManager), wrap((req, res) => {
   const n = loadNet(req, { write: true });
-  if (n.status !== 'ready') fail('Purkuilmoituksen voi lähettää vain valmiista NET-tilasta');
+  if (n.status !== 'ready') fail('Purkupyynnön voi lähettää vain valmiista NET-tilasta');
   const reason = (req.body.reason || '').trim();
   if (!reason) fail('Kerro purun syy');
   q.run(`UPDATE net_forms SET status='release_requested', release_requested_by=?, release_requested_at=?, release_reason=? WHERE id=?`, req.user.id, nowIso(), reason, n.id);
@@ -622,14 +666,14 @@ api.post('/nets/:id/release-request', need(isManager), wrap((req, res) => {
     if (p.contractor_id) recipients.push(...orgUsers(p.contractor_id, ['contractor_admin']));
   }
   notify(recipients, { title: `⚠ NET-tila ${n.number} aiotaan purkaa`, body: `${n.title}. Syy: ${reason}. Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.`, link: `#/nets/${n.id}`, level: 'danger' });
-  notify(orgUsers(n.org_id, ['operator', 'supervisor', 'admin']).filter((u) => u !== req.user.id), { title: `NET ${n.number}: purkuilmoitus lähetetty`, body: reason, link: `#/nets/${n.id}`, level: 'warning', push: false });
+  notify(orgUsers(n.org_id, ['operator', 'supervisor', 'admin']).filter((u) => u !== req.user.id), { title: `NET ${n.number}: purkupyyntö lähetetty`, body: reason, link: `#/nets/${n.id}`, level: 'warning', push: false });
   audit(req.user, 'net', n.id, 'release_request', { reason });
   netChanged(n);
   res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
 }));
 api.post('/nets/:id/release-cancel', need(isManager), wrap((req, res) => {
   const n = loadNet(req, { write: true });
-  if (n.status !== 'release_requested') fail('Purkuilmoitusta ei ole');
+  if (n.status !== 'release_requested') fail('Purkupyyntöä ei ole');
   q.run(`UPDATE net_forms SET status='ready', release_reason=NULL WHERE id=?`, n.id);
   netChanged(n);
   res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));

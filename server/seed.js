@@ -24,11 +24,19 @@ const pekka = user(cont, 'pekka@demo.fi', 'Pekka Hitsaaja', 'worker', null); // 
 
 const plant = q.run(`INSERT INTO plants (org_id,name,location,description) VALUES (?,?,?,?)`, cust, 'Voimalaitos 1', 'Teollisuustie 1', 'Kattilalaitos ja apujärjestelmät').lastInsertRowid;
 q.run(`INSERT INTO plants (org_id,name,location) VALUES (?,?,?)`, cust, 'Vedenkäsittely', 'Teollisuustie 3');
-const eq = (pos, name, type, energy) => q.run(`INSERT INTO equipment (plant_id,position,name,type,energy_sources) VALUES (?,?,?,?,?)`, plant, pos, name, type, energy).lastInsertRowid;
-const p101 = eq('310-P-101', 'Syöttövesipumppu 1', 'Keskipakopumppu', 'Sähkö 400 V (M1), paine 25 bar, lämpö 140 °C');
-eq('310-P-102', 'Syöttövesipumppu 2', 'Keskipakopumppu', 'Sähkö 400 V (M2), paine 25 bar');
-const t01 = eq('320-T-001', 'Lauhdesäiliö', 'Säiliö', 'Paine, lämpö, kemikaalit (hydratsiini)');
-eq('330-K-001', 'Ilmakompressori', 'Ruuvikompressori', 'Sähkö 400 V, paineilma 8 bar');
+// Laiterakenne puuna: järjestelmä › laite › osalaite
+const eq = (pos, name, type, energy, parent = null) => q.run(`INSERT INTO equipment (plant_id,parent_id,position,name,type,energy_sources) VALUES (?,?,?,?,?,?)`, plant, parent, pos, name, type, energy).lastInsertRowid;
+const s310 = eq('310', 'Syöttövesijärjestelmä', 'Järjestelmä', null);
+const p101 = eq('310-P-101', 'Syöttövesipumppu 1', 'Keskipakopumppu', 'Sähkö 400 V (M1), paine 25 bar, lämpö 140 °C', s310);
+eq('310-M-101', 'Pumpun 1 moottori M1', 'Sähkömoottori 90 kW', 'Sähkö 400 V, lähtö MCC-1 / Q1', p101);
+eq('310-V-101', 'Imuventtiili', 'Sulkuventtiili', 'Paine 25 bar', p101);
+eq('310-V-102', 'Painepuolen venttiili', 'Sulkuventtiili', 'Paine 25 bar', p101);
+const p102 = eq('310-P-102', 'Syöttövesipumppu 2', 'Keskipakopumppu', 'Sähkö 400 V (M2), paine 25 bar', s310);
+eq('310-M-102', 'Pumpun 2 moottori M2', 'Sähkömoottori 90 kW', 'Sähkö 400 V, lähtö MCC-1 / Q2', p102);
+const s320 = eq('320', 'Lauhdejärjestelmä', 'Järjestelmä', null);
+const t01 = eq('320-T-001', 'Lauhdesäiliö', 'Säiliö', 'Paine, lämpö, kemikaalit (hydratsiini)', s320);
+const s330 = eq('330', 'Paineilmajärjestelmä', 'Järjestelmä', null);
+eq('330-K-001', 'Ilmakompressori', 'Ruuvikompressori', 'Sähkö 400 V, paineilma 8 bar', s330);
 
 const net = q.run(`INSERT INTO net_forms (org_id,plant_id,number,title,description,status,created_by) VALUES (?,?,?,?,?,?,?)`,
   cust, plant, `NET-${new Date().getFullYear()}-0001`, 'Syöttövesipumppu 1 laakerinvaihto', 'Pumppu erotetaan sähköstä ja prosessista.', 'isolating', tj).lastInsertRowid;

@@ -1,0 +1,7 @@
+{
+  "name": "tyolupa-demo",
+  "private": true,
+  "description": "Selaimessa toimiva demo: oikea käyttöliittymä (public/) ja oikea palvelinkoodi (server/) yhdessä HTML-tiedostossa",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": { "buffer": "6.0.3", "esbuild": "0.25.0", "sql.js": "1.12.0" }
+}
