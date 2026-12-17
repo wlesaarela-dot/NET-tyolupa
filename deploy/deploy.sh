@@ -16,6 +16,11 @@ case "$DEV_ACCESS_CODE" in *,*) echo "DEV_ACCESS_CODE ei saa sisältää pilkkuj
 if [[ "$DEV_MODE" == 1 ]]; then
   if [[ -n "$DEV_ACCESS_CODE" ]]; then echo "!! KEHITYSTILA: kirjautuminen pois, sisään pääsee yhteisellä pääsykoodilla"
   else echo "!! KEHITYSTILA ILMAN PÄÄSYKOODIA: kuka tahansa osoitteen tietävä pääsee sisään"; fi
+else
+  echo "Kehitystila pois (DEV_MODE=$DEV_MODE deploy/config.sh:ssa): normaali kirjautuminen, ei roolinvaihtopainiketta"
+fi
+if [[ "$WHAT" == run ]]; then
+  echo "Huom: 'run' päivittää vain palvelimen. Selainsovellus (Firebase Hosting) päivittyy komennolla: bash deploy/deploy.sh"
 fi
 
 if [[ "$WHAT" == all || "$WHAT" == run ]]; then
@@ -34,11 +39,12 @@ if [[ "$WHAT" == all || "$WHAT" == run ]]; then
   URL=$(gcloud run services describe "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)')
   CRON=$(gcloud secrets versions access latest --secret=tyolupa-cron-secret --project="$PROJECT_ID")
   JOB_ARGS=(--project="$PROJECT_ID" --location="${SCHEDULER_REGION:-europe-west1}" --schedule="*/5 * * * *" --time-zone="Europe/Helsinki"
-    --uri="$URL$BASE_PATH/api/cron/tick" --http-method=POST --headers="X-Cron-Secret=$CRON")
+    --uri="$URL$BASE_PATH/api/cron/tick" --http-method=POST)
+  # Huom: create käyttää lippua --headers, update taas --update-headers.
   if gcloud scheduler jobs describe tyolupa-tick --project="$PROJECT_ID" --location="${SCHEDULER_REGION:-europe-west1}" >/dev/null 2>&1; then
-    gcloud scheduler jobs update http tyolupa-tick "${JOB_ARGS[@]}" >/dev/null
+    gcloud scheduler jobs update http tyolupa-tick "${JOB_ARGS[@]}" --update-headers="X-Cron-Secret=$CRON" >/dev/null
   else
-    gcloud scheduler jobs create http tyolupa-tick "${JOB_ARGS[@]}" >/dev/null
+    gcloud scheduler jobs create http tyolupa-tick "${JOB_ARGS[@]}" --headers="X-Cron-Secret=$CRON" >/dev/null
   fi
   echo "Cloud Run: $URL"
 fi
@@ -47,6 +53,10 @@ if [[ "$WHAT" == all || "$WHAT" == hosting ]]; then
   echo "== Firebase Hosting"
   # Selainsovellus kopioidaan alipolkuun build/hosting$BASE_PATH/ ja firebase.json päivitetään asetuksista
   rm -rf build/hosting && mkdir -p "build/hosting$BASE_PATH" && cp -r public/. "build/hosting$BASE_PATH/"
+  # Uusi välimuistiversio jokaiseen julkaisuun, jotta selaimet hylkäävät vanhan sovelluskuoren
+  BUILD_ID="$(git rev-parse --short HEAD 2>/dev/null || echo nogit)-$(date +%Y%m%d%H%M%S)"
+  sed -i "s/^const CACHE = '[^']*';/const CACHE = 'tyolupa-$BUILD_ID';/" "build/hosting$BASE_PATH/sw.js"
+  grep -q "tyolupa-$BUILD_ID" "build/hosting$BASE_PATH/sw.js" || { echo "sw.js:n välimuistiversion päivitys epäonnistui"; exit 1; }
   node -e '
     const fs = require("fs"); const [base, service, region] = process.argv.slice(1);
     const f = JSON.parse(fs.readFileSync("firebase.json", "utf8")); const h = f.hosting;
