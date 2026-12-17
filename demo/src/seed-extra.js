@@ -37,7 +37,7 @@ module.exports = function seedExtra() {
   const tj = q.get(`SELECT id FROM users WHERE email='tj@demo.fi'`).id;
   const admin = q.get(`SELECT id FROM users WHERE email='admin@demo.fi'`).id;
   const matti = q.get(`SELECT id FROM users WHERE email='matti@demo.fi'`).id;
-  const net = q.get(`SELECT id FROM net_forms LIMIT 1`).id;
+  const net = q.get(`SELECT id FROM net_forms WHERE status='isolating' LIMIT 1`).id;
   const file = (name, stored, svg, eq, folder) => {
     fs.writeBlob(stored, enc(svg));
     return q.run(`INSERT INTO files (org_id,plant_id,equipment_id,folder,original_name,stored_name,mime,size,uploaded_by) VALUES (?,?,?,?,?,?,?,?,?)`,

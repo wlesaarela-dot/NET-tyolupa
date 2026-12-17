@@ -19,7 +19,8 @@ Esimerkkitunnukset (`npm run seed`):
 |---|---|
 | Tilaajan pääkäyttäjä | admin@demo.fi |
 | Työnjohtaja | tj@demo.fi |
-| Valvomo / kenttäpääte | valvomo@demo.fi |
+| Tuotannon insinööri (NET-lukituslistat, työpöytä) | insinoori@demo.fi |
+| Operaattori (kenttälukitsija, tabletti) | valvomo@demo.fi |
 | Urakoitsijan pääkäyttäjä | urakoitsija@demo.fi |
 | Työntekijä | matti@demo.fi |
 
@@ -38,10 +39,12 @@ Ilman `DEV_MODE`-muuttujaa (oletus) oikea kirjautuminen on käytössä, eikä ro
 
 ## Toiminnot
 
-- **Tunnukset ja roolit**: tilaaja (pääkäyttäjä, työnjohtaja, valvomo/kenttä), urakoitsija (pääkäyttäjä, työntekijä). Tilaaja ja urakoitsija rekisteröityvät itse. Urakoitsija liittyy tilaajaan tämän liittymiskoodilla. Urakoitsija lisää työntekijän henkilöstöönsä, ja työntekijä luo tunnuksen itse yrityskoodilla.
+- **Tunnukset ja roolit**: tilaaja (pääkäyttäjä, työnjohtaja, tuotannon insinööri, operaattori), urakoitsija (pääkäyttäjä, työntekijä). Tilaaja ja urakoitsija rekisteröityvät itse. Urakoitsija liittyy tilaajaan tämän liittymiskoodilla. Urakoitsija lisää työntekijän henkilöstöönsä, ja työntekijä luo tunnuksen itse yrityskoodilla.
 - **Laitokset ja konekanta**: laitokset, laitepositiot (hierarkia, energialähteet), laitekuvat. Tiedostokansiot (esim. PI-kaaviot) laitoksittain.
 - **Työluvat**: yleinen työ, tulityö, säiliötyö ja kaivuutyö, kullekin oma tarkistuslista. Työnumero tuntiseurantaa varten.
 - **NET-kaavakkeet**: erotuskohdat (mitä lukitaan, energiamuoto, erotustapa, lukon nro), PI-kaavioiden liittäminen. Kenttäpäätteellä kohdat lukitaan ja nollaenergia varmistetaan, ja muutokset näkyvät kaikille reaaliajassa.
+- **Tuotannon insinööri (työpöytä)**: laatii NET-lukituslistan positionumerolla, järjestää kohdat lukitusjärjestykseen (↑↓), merkitsee käsiventtiilit ja lähettää listan kentälle. Uutta listaa tehdessä näkyvät positiolle (ja sen alapositioille) aiemmin tehdyt lukituslistat, ja hyvän listan voi ottaa pohjaksi. **NET-kirjastosta** (`#/net-library`) haetaan kaikkia aiempia listoja ja pohjia position, otsikon tai erotuskohdan mukaan.
+- **Operaattori (tabletti)**: etusivulla on kentälle lähetettyjen lukituslistojen lista. Kohteen lista avautuu vaihe kerrallaan, ja kohdat kuitataan valmiiksi annetussa järjestyksessä (palvelin estää järjestyksen ohittamisen). Käsiventtiileistä otetaan tabletin kameralla todistuskuva. Pääkäyttäjä valitsee asetuksista, onko kuva pakollinen vai vahva suositus (ohitus vaatii vahvistuksen ja näkyy listassa). Purettaessa lukitukset poistetaan käänteisessä järjestyksessä.
 - **Säännöt (palvelin valvoo)**:
   - Jos työluvassa on valittu "NET-tila vaaditaan", lupa jää tilaan *Odottaa NET-tilaa*, eikä sitä voi myöntää ennen kuin NET on merkitty valmiiksi.
   - NET-tilan voi merkitä valmiiksi vasta, kun kaikki kohdat on lukittu ja varmistettu.

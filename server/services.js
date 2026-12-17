@@ -87,10 +87,13 @@ function nextNumber(table, orgId, prefix) {
 }
 
 // ---------- Asetukset ----------
-const DEFAULT_SETTINGS = { requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true };
+// netPhotoPolicy: käsiventtiilin todistuskuva 'required' (pakollinen) tai 'recommended' (vahva suositus)
+const DEFAULT_SETTINGS = { requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required' };
 function orgSettings(orgId) {
   const row = q.get(`SELECT settings FROM orgs WHERE id=?`, orgId);
-  return { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.settings || '{}') : {}) };
+  const s = { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.settings || '{}') : {}) };
+  if (!['required', 'recommended'].includes(s.netPhotoPolicy)) s.netPhotoPolicy = DEFAULT_SETTINGS.netPhotoPolicy;
+  return s;
 }
 
 // ---------- Säännöt ----------

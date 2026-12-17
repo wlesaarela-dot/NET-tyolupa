@@ -218,3 +218,41 @@ body:has(#devSwitch) .main { padding-bottom: 5rem; }
 @media (max-width: 620px) { .eqnode { padding-left: calc(.3rem + var(--d, 0) * .9rem); } .eqnode::before { left: calc(.3rem + var(--d, 0) * .9rem - .5rem); } }
 details.panel > summary { cursor: pointer; list-style: revert; }
 details.panel[open] > summary { margin-bottom: .5rem; }
+
+/* Todistuskuvien pikkukuvat */
+.thumbs { display: flex; gap: .4rem; flex-wrap: wrap; margin-top: .4rem; }
+.thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: 2px; border: 1px solid var(--border); display: block; }
+.thumbs.big img { width: 120px; height: 120px; }
+.thumbs.big > span { display: inline-flex; flex-direction: column; align-items: center; }
+.ok-text { color: var(--ok); } .warn-text { color: var(--warn); }
+.btn.wide { width: 100%; }
+
+/* NET-kirjasto */
+.libcard > summary { cursor: pointer; list-style: revert; }
+.libcard > summary > div { margin-top: .2rem; }
+.libpoints { margin: .7rem 0; padding-left: 1.6rem; }
+.libpoints li { padding: .2rem 0; }
+
+/* Operaattorin kenttänäkymä (tabletti): isot kosketusalueet */
+.field-view { max-width: 920px; }
+.field-view h1 { font-size: 1.35rem; }
+.fcards { display: grid; gap: .8rem; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.fcard { display: block; background: var(--panel); border: 1px solid var(--border); border-left: 6px solid var(--warn); border-radius: 3px; padding: 1rem 1.1rem; color: var(--text); }
+.fcard.rel { border-left-color: var(--danger); }
+.fcard:hover { text-decoration: none; border-color: var(--accent); }
+.fcard .fc-top { display: flex; justify-content: space-between; align-items: center; gap: .5rem; color: var(--muted); }
+.fcard .fc-title { font-size: 1.15rem; font-weight: 700; margin: .3rem 0 .15rem; }
+.fsteps { display: grid; gap: .6rem; }
+.fstep { display: flex; gap: .9rem; align-items: flex-start; background: var(--panel); border: 1px solid var(--border); border-left: 6px solid var(--border); border-radius: 3px; padding: .8rem 1rem; }
+.fstep .fs-no { flex: none; width: 2.4rem; height: 2.4rem; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 1.15rem; border-radius: 2px; background: var(--bg2); color: var(--muted); }
+.fstep.done { border-left-color: var(--ok); }
+.fstep.done .fs-no { background: var(--ok); color: #fff; }
+.fstep.todo { opacity: .55; }
+.fstep.current { display: block; border: 2px solid var(--accent); border-left-width: 6px; padding: 1.1rem 1.2rem; box-shadow: var(--shadow); }
+.fstep.current .fs-head { display: flex; gap: .9rem; align-items: center; margin-bottom: .8rem; }
+.fstep.current .fs-no { background: var(--accent); color: var(--accent-text); width: 3rem; height: 3rem; font-size: 1.5rem; }
+.fstep.current .fs-what { font-size: 1.35rem; font-weight: 800; line-height: 1.25; }
+.fs-kv { margin-bottom: 1rem; font-size: 1.05rem; }
+.fphotos { display: grid; gap: .5rem; margin: .4rem 0 1rem; justify-items: start; }
+.field-view input { font-size: 1.1rem; padding: .7rem .8rem; }
+@media (max-width: 620px) { .fcards { grid-template-columns: 1fr; } }

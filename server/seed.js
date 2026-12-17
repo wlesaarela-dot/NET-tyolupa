@@ -17,7 +17,8 @@ q.run(`INSERT INTO org_links (customer_id,contractor_id) VALUES (?,?)`, cust, co
 const user = (org, email, name, role, pw = PW, phone = null) => q.run(`INSERT INTO users (org_id,email,name,role,password_hash,phone) VALUES (?,?,?,?,?,?)`, org, email, name, role, pw, phone).lastInsertRowid;
 const admin = user(cust, 'admin@demo.fi', 'Anna Admin', 'admin');
 const tj = user(cust, 'tj@demo.fi', 'Timo Työnjohtaja', 'supervisor');
-const op = user(cust, 'valvomo@demo.fi', 'Ville Valvomo', 'operator');
+const op = user(cust, 'valvomo@demo.fi', 'Olli Operaattori', 'operator');
+const ins = user(cust, 'insinoori@demo.fi', 'Iida Insinööri', 'engineer');
 user(cont, 'urakoitsija@demo.fi', 'Ulla Urakoitsija', 'contractor_admin');
 const matti = user(cont, 'matti@demo.fi', 'Matti Asentaja', 'worker', PW, '040 123 4567');
 const pekka = user(cont, 'pekka@demo.fi', 'Pekka Hitsaaja', 'worker', null); // kutsuttu, ei vielä tunnusta
@@ -38,14 +39,31 @@ const t01 = eq('320-T-001', 'Lauhdesäiliö', 'Säiliö', 'Paine, lämpö, kemik
 const s330 = eq('330', 'Paineilmajärjestelmä', 'Järjestelmä', null);
 eq('330-K-001', 'Ilmakompressori', 'Ruuvikompressori', 'Sähkö 400 V, paineilma 8 bar', s330);
 
-const net = q.run(`INSERT INTO net_forms (org_id,plant_id,number,title,description,status,created_by) VALUES (?,?,?,?,?,?,?)`,
-  cust, plant, `NET-${new Date().getFullYear()}-0001`, 'Syöttövesipumppu 1 laakerinvaihto', 'Pumppu erotetaan sähköstä ja prosessista.', 'isolating', tj).lastInsertRowid;
-const pt = (seq, equipment, point, energy, method, status) => q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,status,isolated_by,isolated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-  net, seq, equipment, point, energy, method, status === 'pending' ? null : `L-${100 + seq}`, status, status === 'pending' ? null : op, status === 'pending' ? null : iso(-1));
-pt(1, p101, 'Moottorilähtö M1, kytkin Q1 (MCC-1)', 'Sähkö', 'Lukitus + jännitteettömyyden toteaminen', 'isolated');
-pt(2, p101, 'Imuventtiili 310-V-101', 'Paine', 'Venttiilin lukitus kiinni', 'isolated');
-pt(3, p101, 'Painepuolen venttiili 310-V-102', 'Paine', 'Venttiilin lukitus kiinni', 'pending');
-pt(4, p101, 'Tyhjennysventtiili 310-V-103', 'Paine / lämpö', 'Auki ja paineettomuuden toteaminen', 'pending');
+const year = new Date().getFullYear();
+// NET-kirjasto: sama pumppu on erotettu aiemmin, lista on purettu ja käytettävissä pohjana
+const oldNet = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number,title,description,status,created_by,sent_by,sent_at,ready_by,ready_at,released_by,released_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  cust, plant, p101, `NET-${year}-0001`, 'Syöttövesipumppu 1 tiivisteen vaihto', 'Pumppu erotettu sähköstä ja prosessista.', 'released', ins, ins, iso(-24 * 40), op, iso(-24 * 40), op, iso(-24 * 38), iso(-24 * 41)).lastInsertRowid;
+const net = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number,title,description,status,created_by,sent_by,sent_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+  cust, plant, p101, `NET-${year}-0002`, 'Syöttövesipumppu 1 laakerinvaihto', 'Pumppu erotetaan sähköstä ja prosessista.', 'isolating', ins, ins, iso(-2)).lastInsertRowid;
+const POINTS = [
+  [p101, 'Moottorilähtö M1, kytkin Q1 (MCC-1)', 'Sähkö', 'Lukitus + jännitteettömyyden toteaminen', 0],
+  [p101, 'Imuventtiili 310-V-101', 'Paine', 'Venttiilin lukitus kiinni', 1],
+  [p101, 'Painepuolen venttiili 310-V-102', 'Paine', 'Venttiilin lukitus kiinni', 1],
+  [p101, 'Tyhjennysventtiili 310-V-103', 'Paine / lämpö', 'Auki ja paineettomuuden toteaminen', 1],
+];
+POINTS.forEach(([equipment, point, energy, method, manual], i) => q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,manual_valve,lock_no,status,isolated_by,isolated_at,verified_by,verified_at,removed_by,removed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  oldNet, i + 1, equipment, point, energy, method, manual, `L-${100 + i + 1}`, 'removed', op, iso(-24 * 40), op, iso(-24 * 40), op, iso(-24 * 38)));
+// Käynnissä oleva lukitus: kaksi ensimmäistä kohtaa kuitattu tabletilla
+POINTS.forEach(([equipment, point, energy, method, manual], i) => {
+  const done = i < 2;
+  q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,manual_valve,lock_no,status,isolated_by,isolated_at,verified_by,verified_at,photo_skipped) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    net, i + 1, equipment, point, energy, method, manual, done ? `L-${100 + i + 1}` : null, done ? 'verified' : 'pending',
+    done ? op : null, done ? iso(-1) : null, done ? op : null, done ? iso(-1) : null, done && manual ? 1 : 0);
+});
+// Insinöörin luonnos, ei vielä lähetetty kentälle
+const draft = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number,title,status,created_by) VALUES (?,?,?,?,?,?,?)`,
+  cust, plant, t01, `NET-${year}-0003`, 'Lauhdesäiliön tarkastus', 'draft', ins).lastInsertRowid;
+q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,manual_valve) VALUES (?,?,?,?,?,?,?)`, draft, 1, t01, 'Tuloventtiili 320-V-001', 'Paine', 'Venttiilin lukitus kiinni', 1);
 
 const permit = q.run(`INSERT INTO permits (org_id,plant_id,equipment_id,contractor_id,number,type,work_number,title,description,location,valid_from,valid_to,requires_net,net_id,status,created_by,checklist) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   cust, plant, p101, cont, `TL-${new Date().getFullYear()}-0001`, 'general', 'WO-24017', 'Syöttövesipumpun laakerinvaihto', 'Vaihdetaan pumpun NDE- ja DE-laakerit.', 'Pumppuhalli, taso 0',
@@ -74,7 +92,7 @@ module.exports = seed;
 if (require.main === module) {
   if (!seed()) { console.log('Tietokannassa on jo dataa, esimerkkiaineistoa ei lisätty.'); process.exit(0); }
   console.log(`Esimerkkiaineisto lisätty. Salasana kaikille: demo1234
-  Tilaaja:     admin@demo.fi (pääkäyttäjä), tj@demo.fi (työnjohtaja), valvomo@demo.fi (valvomo/kenttä)
+  Tilaaja:     admin@demo.fi (pääkäyttäjä), tj@demo.fi (työnjohtaja), insinoori@demo.fi (tuotannon insinööri), valvomo@demo.fi (operaattori)
   Urakoitsija: urakoitsija@demo.fi, työntekijä matti@demo.fi
   Valvomonäyttö: /board.html?t=demo-naytto
   Tilaajan liittymiskoodi TEHDAS01, urakoitsijan koodi ASENNUS1 (pekka@demo.fi voi luoda tunnuksen)`);
