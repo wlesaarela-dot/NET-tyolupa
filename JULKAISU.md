@@ -74,13 +74,24 @@ bash deploy/deploy.sh
 
 Lopuksi skripti tulostaa osoitteen, esim. `https://net-tyolupa.web.app/`. Avaa se ja rekisteröi ensin tilaajaorganisaatio välilehdeltä **Uusi tilaaja**. Rekisteröitynyt käyttäjä on organisaationsa pääkäyttäjä. Demotunnukset (admin@demo.fi ym.) ovat vain paikallisessa testiaineistossa, eivät julkaistussa versiossa.
 
-### Päivitykset myöhemmin
+### Päivitykset myöhemmin: automaattinen julkaisu GitHubista
 
-Kun koodi päivittyy GitHubissa, avaa Cloud Shell ja aja:
+Kun automaattinen julkaisu on otettu käyttöön (alla), riittää että muutos viedään GitHubin `main`-haaraan. GitHub ajaa testit ja julkaisee palvelimen ja selainsovelluksen itsestään noin 5 minuutissa. Etenemisen näet repon **Actions**-välilehdeltä. Jos testit epäonnistuvat, mitään ei julkaista.
 
-```bash
-cd ~/NET-tyolupa && git pull && bash deploy/deploy.sh
-```
+**Käyttöönotto (kerran, noin 3 min):**
+
+1. Cloud Shellissä:
+   ```bash
+   cd ~/NET-tyolupa && git pull && bash deploy/setup-github.sh
+   ```
+2. Skripti tulostaa lopuksi linkin ja arvon. Avaa linkki, kirjoita **Name**-kenttään `GCP_WIF_PROVIDER`, liitä **Value**-kenttään tulostettu arvo ja paina **Add variable**.
+3. Valmis. Ensimmäisen julkaisun voi käynnistää heti: repon **Actions** → **Julkaisu** → **Run workflow**.
+
+Yhteys on avaimeton (Workload Identity Federation): mitään salasanaa tai avaintiedostoa ei tallenneta GitHubiin, ja vain tämän repon `main`-haara saa julkaista.
+
+Skripti tallentaa nykyiset asetuksesi (`deploy/config.sh`, myös kehitystila ja pääsykoodi) Google Cloudin Secret Manageriin, josta GitHub lukee ne joka julkaisussa. **Kun muutat asetuksia** (esim. kehitystilan pois), muokkaa `deploy/config.sh`:ta Cloud Shellissä ja aja `bash deploy/setup-github.sh` uudelleen. Seuraava julkaisu käyttää uusia arvoja; voit käynnistää sen heti Actions-välilehdeltä (**Run workflow**).
+
+Käsin julkaisu toimii edelleen: `cd ~/NET-tyolupa && git pull && bash deploy/deploy.sh`
 
 Asetukset ovat tiedostossa `deploy/config.sh` (luodaan automaattisesti). Oletukset käyvät sellaisinaan.
 
@@ -96,6 +107,7 @@ sed -i '/^DEV_MODE=/d;/^DEV_ACCESS_CODE=/d' deploy/config.sh
 echo 'DEV_MODE="1"' >> deploy/config.sh
 echo 'DEV_ACCESS_CODE="oma-yhteinen-koodi"' >> deploy/config.sh
 bash deploy/deploy.sh
+bash deploy/setup-github.sh   # vain jos automaattinen julkaisu on käytössä: tallentaa asetukset GitHubin käyttöön
 ```
 
 Jos tietokanta on tyhjä, esimerkkiaineisto (Esimerkki Tehdas Oy, Asennus ja Huolto Oy, Matti Asentaja ym.) lisätään automaattisesti. Jos siellä on jo dataa, roolinvalitsimessa näkyvät olemassa olevat käyttäjät.
@@ -103,7 +115,7 @@ Jos tietokanta on tyhjä, esimerkkiaineisto (Esimerkki Tehdas Oy, Asennus ja Huo
 Kun siirrytään oikeaan käyttöön, kytke pois:
 
 ```bash
-cd ~/NET-tyolupa && sed -i 's/^DEV_MODE=.*/DEV_MODE="0"/' deploy/config.sh && bash deploy/deploy.sh run
+cd ~/NET-tyolupa && sed -i 's/^DEV_MODE=.*/DEV_MODE="0"/' deploy/config.sh && bash deploy/deploy.sh run && bash deploy/setup-github.sh
 ```
 
 ### Jos jokin menee pieleen
@@ -111,6 +123,8 @@ cd ~/NET-tyolupa && sed -i 's/^DEV_MODE=.*/DEV_MODE="0"/' deploy/config.sh && ba
 - **"Billing account ... not found" tai "requires billing"**: Blaze-taso puuttuu, katso kohta 1.
 - **"PERMISSION_DENIED" rakennuksessa**: aja `bash deploy/setup.sh` uudelleen ja sen jälkeen `bash deploy/deploy.sh`.
 - **Firebase: "Failed to authenticate"**: aja `firebase login --no-localhost`, avaa näytetty linkki, kirjaudu ja liitä saamasi koodi komentoriville.
+- **GitHubin julkaisu epäonnistuu "GCP_WIF_PROVIDER puuttuu"**: käyttöönoton kohta 2 on tekemättä.
+- **GitHubin julkaisu: "Permission denied" tai "PERMISSION_DENIED"**: aja Cloud Shellissä `bash deploy/setup-github.sh` uudelleen ja käynnistä julkaisu Actions-välilehdeltä (**Re-run jobs**).
 - Muussa tapauksessa kopioi virheilmoitus projektin keskusteluun.
 
 ## Domain
