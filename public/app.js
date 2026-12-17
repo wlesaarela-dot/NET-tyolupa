@@ -94,7 +94,7 @@ const CHECKLISTS = {
 };
 
 // Työluvan lomake (palvelimen server/permit-forms.js, tulee /api/me:n mukana).
-// Työlupa on aina pohjana; tulityö, säiliö-/kaivantotyö, kaivuutyö ja sähkötyön vaaranarviointi ovat sen lisäosia.
+// Työlupa on aina pohjana; tulityö, säiliötyö ja kaivuutyö ovat sen lisäosia.
 const PF = () => ME?.permit_forms || { base: { sections: [] }, addons: {}, resp: [] };
 const isV2 = (p) => p.type === 'general';
 const addonDefs = (p) => (p.addons || []).map((a) => PF().addons[a]).filter(Boolean);

@@ -1,5 +1,5 @@
 // Työluvan lomake: pääkaavake (työkohteen vaaranarviointi ja työlupa) ja sen lisäosat
-// (tulityö, säiliö-/kaivantotyö, kaivuutyö).
+// (tulityö, säiliötyö, kaivuutyö).
 //
 // LMRA (Last Minute Risk Assessment) ei ole luvan osa: jokainen työntekijä tekee oman arvionsa
 // ennen työn aloitusta. Sähkötyön LMRA on oma lomakkeensa sähköalan ammattilaisille.
@@ -79,7 +79,7 @@ const BASE = {
     { key: 'hr', title: 'Korkean riskin työt', kind: 'check', other: 'Muu erikoistyö, mikä',
       hint: 'Rasti avaa lisäosan tähän lupaan. Lisäosa käyttää työluvan tietoja, eikä erillistä lupaa tarvita.', items: [
         ['hot', 'Tulityö', { addon: 'hot' }],
-        ['tank', 'Säiliötyö / kaivanto', { addon: 'tank' }],
+        ['tank', 'Säiliötyö', { addon: 'tank' }],
         ['excavation', 'Kaivuutyö', { addon: 'excavation' }],
         ['electrical', 'Korkean riskin sähkötyö', { detail: 'Työnaikainen sähköturvallisuuden valvoja. Tekijät tekevät sähkötyön LMRA:n.' }],
         ['lift', 'Nostotyö', { detail: 'Nostosuunnitelma, nostolaite ja nostojen johtaja' }],
@@ -148,7 +148,7 @@ const ADDONS = {
     ],
   },
   tank: {
-    label: 'Säiliö-/kaivantotyö', icon: '🛢',
+    label: 'Säiliötyö', icon: '🛢',
     sections: [
       { key: 't_info', title: 'Säiliön tiedot', kind: 'fields', required: true, items: [
         ['content', 'Säiliön sisältö'], ['control', 'Säiliön ohjauspaikka ja puhelin'], ['watcher', 'Työn valvoja'],
@@ -189,8 +189,13 @@ const ADDONS = {
   excavation: {
     label: 'Kaivuutyö', icon: '⛏',
     sections: [
+      { key: 'x_map', title: 'Maanalaiset kaapelit ja putket', kind: 'fields', required: true,
+        hint: 'Kaivu kaapeliin tai putkeen voi pysäyttää koko tehtaan. Kaivuuta ei aloiteta ennen kartoitusta.', items: [
+          ['maps', 'Kaapeli- ja putkikartat tarkistettu: kartan tunniste ja kuka tarkisti'],
+          ['marked', 'Kaapelinäyttö maastossa: kuka merkitsi ja milloin'],
+        ] },
       { key: 'x', title: 'Kaivuutyön tarkistukset', kind: 'check', items: [
-        ['cables', 'Kaapelinäytöt tehty'], ['pipes', 'Putki- ja johtokartat tarkistettu'], ['shoring', 'Kaivannon tuenta / luiskaus suunniteltu'],
+        ['shoring', 'Kaivannon tuenta / luiskaus suunniteltu'],
         ['barriers', 'Kaivanto aidattu ja merkitty'], ['traffic', 'Liikennejärjestelyt sovittu'], ['soil', 'Maaperän pilaantuneisuus selvitetty'],
       ] },
     ],

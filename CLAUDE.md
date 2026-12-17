@@ -23,7 +23,7 @@ Käyttäjälle näkyvä nimi on LOCKOUT. Tekniset tunnukset pysyvät ennallaan: 
 - Työluvan kenttä on "Työnsuorittaja" (ennen "Urakoitsija"). Käyttäjäroolit ja muut näkymät käyttävät vielä sanaa urakoitsija.
 - Erotustavoissa on "Turvakytkin".
 - Erotuskohdan nimi on valinnainen. Tyhjänä palvelin käyttää laitteen nimeä, muuten erotustapaa.
-- Erikoislupaa (tulityö, säiliö-/kaivantotyö, kaivuutyö) ei tehdä ilman työlupaa. Ne ovat työluvan lisäosia, jotka avautuvat "Korkean riskin työt" -rastista ja käyttävät työluvan tietoja. Lomakkeiden rivit: `server/permit-forms.js`. Rivien ei tarvitse vastata paperilomakkeita sanasta sanaan.
+- Erikoislupaa (tulityö, säiliötyö, kaivuutyö) ei tehdä ilman työlupaa. Ne ovat työluvan lisäosia, jotka avautuvat "Korkean riskin työt" -rastista ja käyttävät työluvan tietoja. Lomakkeiden rivit: `server/permit-forms.js`. Rivien ei tarvitse vastata paperilomakkeita sanasta sanaan.
 - Digitaalinen lupa on paperia lyhyempi: lisäosat ja lisätietokentät avautuvat vasta rastista, tuloste näyttää vain valitut ja täytetyt osiot.
 - Tuloste saa olla oman näköinen (A4), mutta se tarvitaan: kaikilla työntekijöillä ei ole älypuhelinta.
 - Allekirjoitus: kuittaus omalla nimellä riittää. Piirretty allekirjoitus on asiakkaan asetus.
