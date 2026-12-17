@@ -10,6 +10,13 @@ source deploy/config.sh
 BASE_PATH="${BASE_PATH%/}"
 SA="${SERVICE}-run@${PROJECT_ID}.iam.gserviceaccount.com"
 WHAT="${1:-all}"
+DEV_MODE="${DEV_MODE:-0}"
+DEV_ACCESS_CODE="${DEV_ACCESS_CODE:-}"
+case "$DEV_ACCESS_CODE" in *,*) echo "DEV_ACCESS_CODE ei saa sisältää pilkkuja"; exit 1;; esac
+if [[ "$DEV_MODE" == 1 ]]; then
+  if [[ -n "$DEV_ACCESS_CODE" ]]; then echo "!! KEHITYSTILA: kirjautuminen pois, sisään pääsee yhteisellä pääsykoodilla"
+  else echo "!! KEHITYSTILA ILMAN PÄÄSYKOODIA: kuka tahansa osoitteen tietävä pääsee sisään"; fi
+fi
 
 if [[ "$WHAT" == all || "$WHAT" == run ]]; then
   echo "== Cloud Run: $SERVICE ($REGION)"
@@ -20,7 +27,7 @@ if [[ "$WHAT" == all || "$WHAT" == run ]]; then
     --min-instances=0 --max-instances=1 --concurrency=250 --timeout=300 \
     --add-volume="name=uploads,type=cloud-storage,bucket=$BUCKET,mount-options=only-dir=uploads;uid=1000;gid=1000" \
     --add-volume-mount="volume=uploads,mount-path=/data/uploads" \
-    --set-env-vars="BASE_PATH=$BASE_PATH,GCS_BUCKET=$BUCKET,SSE_MAX_SECONDS=50,VAPID_SUBJECT=$VAPID_SUBJECT,MAX_UPLOAD_MB=25" \
+    --set-env-vars="BASE_PATH=$BASE_PATH,GCS_BUCKET=$BUCKET,SSE_MAX_SECONDS=50,VAPID_SUBJECT=$VAPID_SUBJECT,MAX_UPLOAD_MB=25,DEV_MODE=$DEV_MODE,DEV_ACCESS_CODE=$DEV_ACCESS_CODE" \
     --set-secrets="VAPID_PUBLIC=tyolupa-vapid-public:latest,VAPID_PRIVATE=tyolupa-vapid-private:latest,CRON_SECRET=tyolupa-cron-secret:latest"
 
   # Ajastin: vanhenevien lupien tarkistus 5 minuutin välein

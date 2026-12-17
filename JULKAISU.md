@@ -84,6 +84,28 @@ cd ~/NET-tyolupa && git pull && bash deploy/deploy.sh
 
 Asetukset ovat tiedostossa `deploy/config.sh` (luodaan automaattisesti). Oletukset käyvät sellaisinaan.
 
+### Kehitystila (ei kirjautumista, roolinvaihto)
+
+Kehitysvaiheessa sovelluksen voi julkaista ilman kirjautumisikkunaa: jokainen avaa osoitteen, näkee saman aineiston ja vaihtaa roolia (tehdas, urakoitsija, urakoitsijan työntekijä) vasemman alakulman 🔁-painikkeesta. Aseta samalla yhteinen pääsykoodi, jotta osoitteen löytävä ulkopuolinen ei pääse sisään. Koodi kysytään kerran per selain.
+
+Kytke päälle Cloud Shellissä (vaihda koodi omaksesi, ei pilkkuja):
+
+```bash
+cd ~/NET-tyolupa && git pull
+sed -i '/^DEV_MODE=/d;/^DEV_ACCESS_CODE=/d' deploy/config.sh
+echo 'DEV_MODE="1"' >> deploy/config.sh
+echo 'DEV_ACCESS_CODE="oma-yhteinen-koodi"' >> deploy/config.sh
+bash deploy/deploy.sh
+```
+
+Jos tietokanta on tyhjä, esimerkkiaineisto (Esimerkki Tehdas Oy, Asennus ja Huolto Oy, Matti Asentaja ym.) lisätään automaattisesti. Jos siellä on jo dataa, roolinvalitsimessa näkyvät olemassa olevat käyttäjät.
+
+Kun siirrytään oikeaan käyttöön, kytke pois:
+
+```bash
+cd ~/NET-tyolupa && sed -i 's/^DEV_MODE=.*/DEV_MODE="0"/' deploy/config.sh && bash deploy/deploy.sh run
+```
+
 ### Jos jokin menee pieleen
 
 - **"Billing account ... not found" tai "requires billing"**: Blaze-taso puuttuu, katso kohta 1.

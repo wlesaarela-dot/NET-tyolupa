@@ -25,6 +25,17 @@ Esimerkkitunnukset (`npm run seed`):
 
 Valvomonäyttö: `/board.html?t=demo-naytto`
 
+### Kehitystila (DEV_MODE)
+
+Kehitystilassa kirjautumisikkunaa ei ole. Sovellus avautuu suoraan tehtaan pääkäyttäjänä, ja vasemmassa alakulmassa on **🔁-roolinvaihtopainike**, josta voi vaihtaa tehtaan (tilaajan), urakoitsijan ja urakoitsijan työntekijän käyttäjiin. Kaikki käyttävät samaa tietokantaa, joten kaikki näkevät samat tiedot. Tyhjään tietokantaan lisätään esimerkkiaineisto automaattisesti.
+
+```bash
+DEV_MODE=1 npm start                               # ei kirjautumista
+DEV_MODE=1 DEV_ACCESS_CODE=yhteinenkoodi npm start # yhteinen pääsykoodi kysytään kerran
+```
+
+Ilman `DEV_MODE`-muuttujaa (oletus) oikea kirjautuminen on käytössä, eikä roolinvaihtoa ole.
+
 ## Toiminnot
 
 - **Tunnukset ja roolit**: tilaaja (pääkäyttäjä, työnjohtaja, valvomo/kenttä), urakoitsija (pääkäyttäjä, työntekijä). Tilaaja ja urakoitsija rekisteröityvät itse. Urakoitsija liittyy tilaajaan tämän liittymiskoodilla. Urakoitsija lisää työntekijän henkilöstöönsä, ja työntekijä luo tunnuksen itse yrityskoodilla.

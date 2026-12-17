@@ -3,8 +3,9 @@ const crypto = require('crypto');
 const { q } = require('./db');
 const { DEFAULT_SETTINGS } = require('./services');
 
-if (q.get(`SELECT id FROM orgs LIMIT 1`)) { console.log('Tietokannassa on jo dataa, esimerkkiaineistoa ei lisätty.'); process.exit(0); }
-
+// Palauttaa true, jos aineisto lisättiin (tyhjään tietokantaan)
+function seed() {
+if (q.get(`SELECT id FROM orgs LIMIT 1`)) return false;
 const hash = (pw) => { const s = crypto.randomBytes(16).toString('hex'); return `${s}:${crypto.scryptSync(pw, s, 64).toString('hex')}`; };
 const PW = hash('demo1234');
 const iso = (h) => new Date(Date.now() + h * 3600000).toISOString();
@@ -66,8 +67,15 @@ q.run(`INSERT INTO hour_entries (customer_id,contractor_id,worker_id,work_number
 q.run(`INSERT INTO hour_entries (customer_id,contractor_id,worker_id,work_number,start_at,end_at,hours,description,warning,status,entered_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
   cust, cont, matti, 'WO-24017', iso(-26), iso(-22), 4, 'Valmistelut', 'Tunteja merkitty ajalle, jolloin työlupa ei ollut voimassa', 'submitted', matti);
 
-console.log(`Esimerkkiaineisto lisätty. Salasana kaikille: demo1234
+return true;
+}
+module.exports = seed;
+
+if (require.main === module) {
+  if (!seed()) { console.log('Tietokannassa on jo dataa, esimerkkiaineistoa ei lisätty.'); process.exit(0); }
+  console.log(`Esimerkkiaineisto lisätty. Salasana kaikille: demo1234
   Tilaaja:     admin@demo.fi (pääkäyttäjä), tj@demo.fi (työnjohtaja), valvomo@demo.fi (valvomo/kenttä)
   Urakoitsija: urakoitsija@demo.fi, työntekijä matti@demo.fi
   Valvomonäyttö: /board.html?t=demo-naytto
   Tilaajan liittymiskoodi TEHDAS01, urakoitsijan koodi ASENNUS1 (pekka@demo.fi voi luoda tunnuksen)`);
+}

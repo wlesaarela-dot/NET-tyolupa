@@ -189,6 +189,19 @@ dl.kv dd { margin: 0; }
   :root, [data-theme] { --text: #000; --muted: #444; --panel: #fff; --bg2: #fff; --border: #999; }
 }
 
+/* Kehitystilan roolinvaihto (DEV_MODE) */
+.dev-switch { position: fixed; left: calc(230px + 1rem); bottom: 1rem; z-index: 60; display: flex; flex-direction: column; align-items: flex-start; gap: .4rem; }
+.dev-switch #devBtn { border-color: var(--warn); color: var(--text); background: var(--panel); box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.dev-switch #devBtn b { color: var(--warn); }
+.dev-menu { background: var(--panel); border: 1px solid var(--border); border-radius: 3px; padding: .5rem; width: 280px; max-height: 70vh; overflow-y: auto; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+.dev-menu .dev-group { font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--warn); margin: .6rem .2rem .2rem; }
+.dev-menu button { display: block; width: 100%; text-align: left; padding: .45rem .6rem; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.dev-menu button:hover { background: var(--panel2); }
+.dev-menu button.on { border-color: var(--accent); color: var(--accent); }
+.dev-menu button small { display: block; color: var(--muted); font-size: .78rem; }
+@media (max-width: 820px) { .dev-switch { left: .7rem; bottom: .7rem; } }
+body:has(#devSwitch) .main { padding-bottom: 5rem; }
+
 /* Laiterakenne (puu) */
 .eqtree { list-style: none; margin: 0; padding: 0; }
 .eqnode { display: flex; align-items: flex-start; gap: .4rem; padding: .35rem .3rem .35rem calc(.3rem + var(--d, 0) * 1.4rem); border-bottom: 1px solid var(--border); position: relative; }

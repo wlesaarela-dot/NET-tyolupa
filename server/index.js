@@ -21,6 +21,19 @@ const COOKIE = process.env.SESSION_COOKIE || '__session';
 const BASE_PATH = (process.env.BASE_PATH || '').replace(/\/+$/, '');
 const COOKIE_PATH = BASE_PATH || '/';
 
+// Kehitystila (DEV_MODE=1): ei kirjautumisikkunaa, kaikki käyttävät samaa aineistoa ja
+// voivat vaihtaa roolia lennosta. Oletuksena pois päältä, jolloin oikea kirjautuminen on käytössä.
+// DEV_ACCESS_CODE: valinnainen yhteinen pääsykoodi, joka kysytään kerran ennen sisäänpääsyä.
+const DEV_MODE = /^(1|true|yes|on)$/i.test(process.env.DEV_MODE || '');
+const DEV_CODE = DEV_MODE ? String(process.env.DEV_ACCESS_CODE || '') : '';
+if (DEV_MODE) {
+  if (require('./seed')()) console.log('Kehitystila: tyhjään tietokantaan lisättiin esimerkkiaineisto.');
+  console.warn(`KEHITYSTILA PÄÄLLÄ: kirjautuminen ohitetaan${DEV_CODE ? ' (yhteinen pääsykoodi käytössä)' : ', KUKA TAHANSA osoitteen tietävä pääsee sisään'}.`);
+}
+// Oletuskäyttäjä kehitystilassa: ensimmäisen tilaajan (tehtaan) pääkäyttäjä
+const devDefaultUser = () => q.get(`SELECT u.* FROM users u JOIN orgs o ON o.id=u.org_id
+  WHERE u.active=1 ORDER BY (o.kind='customer') DESC, (u.role='admin') DESC, o.id, u.id LIMIT 1`);
+
 // ======================= Apufunktiot =======================
 const hashPw = (pw) => {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -74,7 +87,14 @@ function auth(req, res, next) {
   const cookies = parseCookies(req.headers.cookie);
   const token = cookies[COOKIE] || cookies.sid || (req.headers.authorization || '').replace(/^Bearer /, '');
   const row = token && q.get(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>? AND u.active=1`, token, nowIso());
-  if (!row) return bad(res, 'Kirjaudu sisään', 401);
+  if (!row) {
+    // Kehitystila ilman pääsykoodia: kirjataan automaattisesti oletuskäyttäjäksi
+    const u = DEV_MODE && !DEV_CODE && devDefaultUser();
+    if (!u) return res.status(401).json({ error: 'Kirjaudu sisään', devCode: !!DEV_CODE });
+    req.user = u;
+    req.token = createSession(res, u.id);
+    return next();
+  }
   req.user = row;
   req.token = token;
   next();
@@ -158,8 +178,35 @@ app.get('/api/me', auth, (req, res) => {
   if (!(req.user.role === 'admin' || req.user.role === 'contractor_admin')) { delete org.display_token; }
   if (req.user.role === 'worker') delete org.join_code;
   const unread = q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, req.user.id).n;
-  res.json({ user: publicUser(req.user), org, unread, vapidKey: S.VAPID.publicKey });
+  res.json({ user: publicUser(req.user), org, unread, vapidKey: S.VAPID.publicKey, dev: DEV_MODE });
 });
+
+// ======================= Kehitystilan roolinvaihto =======================
+if (DEV_MODE) {
+  // Yhteinen pääsykoodi (jos asetettu) -> istunto oletuskäyttäjälle
+  app.post('/api/dev/enter', wrap((req, res) => {
+    const given = String(req.body.code || '').trim();
+    if (!DEV_CODE || given.length !== DEV_CODE.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(DEV_CODE)))
+      fail('Väärä pääsykoodi', 401);
+    const u = devDefaultUser();
+    if (!u) fail('Tietokannassa ei ole käyttäjiä', 500);
+    createSession(res, u.id);
+    res.json({ user: publicUser(u) });
+  }));
+  // Kaikki käyttäjät roolinvalitsimeen
+  app.get('/api/dev/users', auth, (req, res) => {
+    res.json(q.all(`SELECT u.id,u.name,u.email,u.role,o.name org_name,o.kind org_kind FROM users u JOIN orgs o ON o.id=u.org_id
+      WHERE u.active=1 ORDER BY (o.kind='customer') DESC, o.id, (u.role='worker'), u.id`));
+  });
+  // Vaihda käyttäjää (roolia) ilman salasanaa
+  app.post('/api/dev/switch', auth, wrap((req, res) => {
+    const u = q.get(`SELECT * FROM users WHERE id=? AND active=1`, Number(req.body.userId));
+    if (!u) fail('Käyttäjää ei löytynyt', 404);
+    q.run(`DELETE FROM sessions WHERE token=?`, req.token);
+    createSession(res, u.id);
+    res.json({ user: publicUser(u) });
+  }));
+}
 
 // ======================= Kaikki alla vaatii kirjautumisen =======================
 const api = express.Router();

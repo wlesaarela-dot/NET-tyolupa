@@ -20,7 +20,7 @@ async function api(path, { method = 'GET', body, form } = {}) {
   else if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   const r = await fetch(path, opts);
   const data = await r.json().catch(() => ({}));
-  if (r.status === 401 && path !== 'api/auth/login') { ME = null; renderAuth(); const e = new ApiError(data.error || 'Kirjaudu sisään', null, 401); e.silent = true; throw e; }
+  if (r.status === 401 && path !== 'api/auth/login' && path !== 'api/dev/enter') { ME = null; data.devCode ? renderDevCode() : renderAuth(); const e = new ApiError(data.error || 'Kirjaudu sisään', null, 401); e.silent = true; throw e; }
   if (!r.ok) throw new ApiError(data.error || 'Virhe', data.details, r.status);
   return data;
 }
@@ -133,6 +133,50 @@ function renderAuth(mode = 'login') {
   };
 }
 
+// ======================= Kehitystila (DEV_MODE) =======================
+// Palvelimen kehitystilassa ei ole kirjautumista: kaikki näkevät saman aineiston ja vaihtavat roolia painikkeesta.
+function renderDevCode() {
+  if (es) { es.close(); es = null; }
+  $('#devSwitch')?.remove();
+  $('#app').innerHTML = `<div class="auth-wrap"><div class="auth">
+    <div class="brand"><img src="icon.svg" alt=""><div>TYÖLUPA<small>Kehitysversio</small></div></div>
+    <div class="panel"><form id="f"><div class="field"><label>Kehitystiimin pääsykoodi</label><input name="code" type="password" required autocomplete="current-password"></div>
+      <button class="btn primary big" style="width:100%">Jatka</button></form></div>
+    <div class="center">${themeSwitch()}</div></div></div>`;
+  bindTheme();
+  $('#f').onsubmit = async (e) => { e.preventDefault(); if (await act(() => api('api/dev/enter', { method: 'POST', body: formData(e.target) }))) boot(); };
+}
+const DEV_GROUPS = [
+  ['Tehdas', (u) => u.org_kind === 'customer'],
+  ['Urakoitsija', (u) => u.org_kind !== 'customer' && u.role !== 'worker'],
+  ['Urakoitsijan työntekijä', (u) => u.org_kind !== 'customer' && u.role === 'worker'],
+];
+const devGroupOf = (u) => (DEV_GROUPS.find(([, f]) => f(u)) || DEV_GROUPS[0])[0];
+function renderDevSwitch() {
+  $('#devSwitch')?.remove();
+  if (!ME?.dev) return;
+  const box = document.createElement('div');
+  box.id = 'devSwitch';
+  box.className = 'dev-switch noprint';
+  box.innerHTML = `<div class="dev-menu" hidden></div>
+    <button class="btn" id="devBtn" title="Vaihda roolia (kehitystila)">🔁 <b>${esc(devGroupOf({ ...ME.user, org_kind: ME.org.kind }))}</b> · ${esc(ME.user.name)}</button>`;
+  document.body.appendChild(box);
+  const menu = $('.dev-menu', box);
+  $('#devBtn', box).onclick = async () => {
+    if (!menu.hidden) { menu.hidden = true; return; }
+    const users = await act(() => api('api/dev/users'));
+    if (!users) return;
+    menu.innerHTML = `<div class="small muted">Kehitystila: vaihda roolia</div>` + DEV_GROUPS.map(([label, f]) => {
+      const list = users.filter(f);
+      return list.length ? `<div class="dev-group">${esc(label)}</div>` + list.map((u) => `<button class="${u.id === ME.user.id ? 'on' : ''}" data-dev-user="${u.id}">${esc(u.name)}<small>${esc(ROLES[u.role] || u.role)} · ${esc(u.org_name)}</small></button>`).join('') : '';
+    }).join('');
+    menu.hidden = false;
+    $$('[data-dev-user]', menu).forEach((b) => (b.onclick = async () => {
+      if (await act(() => api('api/dev/switch', { method: 'POST', body: { userId: Number(b.dataset.devUser) } }))) { location.hash = '#/'; boot(); }
+    }));
+  };
+}
+
 // ======================= Runko =======================
 function navItems() {
   const items = [['#/', '🏠', 'Etusivu']];
@@ -157,13 +201,14 @@ function renderShell() {
       <div class="brand"><img src="icon.svg" alt=""><div>TYÖLUPA<small>${esc(ME.org.name)}</small></div></div>
       <nav class="nav">${navItems().map(([h, i, l, k]) => (h === 'sep' ? '<div class="sep"></div>'
         : `<a href="${h}" data-nav="${h}"><span class="ico">${i}</span>${l}${k === 'notif' ? '<span class="badge-dot" id="unread"></span>' : ''}</a>`)).join('')}</nav>
-      <div class="foot">${esc(ME.user.name)}<br>${esc(ROLES[ME.user.role])}<br><br>${themeSwitch()}<br><br><a href="#" id="logout">Kirjaudu ulos</a></div>
+      <div class="foot">${esc(ME.user.name)}<br>${esc(ROLES[ME.user.role])}<br><br>${themeSwitch()}<br><br>${ME.dev ? '<span class="tag warn">Kehitystila</span>' : '<a href="#" id="logout">Kirjaudu ulos</a>'}</div>
     </aside>
     <main class="main" id="main"></main>
   </div>`;
   bindTheme();
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
-  $('#logout').onclick = async (e) => { e.preventDefault(); await api('api/auth/logout', { method: 'POST' }).catch(() => {}); ME = null; location.hash = '#/'; renderAuth(); };
+  renderDevSwitch();
+  if ($('#logout')) $('#logout').onclick = async (e) => { e.preventDefault(); await api('api/auth/logout', { method: 'POST' }).catch(() => {}); ME = null; location.hash = '#/'; renderAuth(); };
   setUnread(ME.unread);
 }
 function setUnread(n) {
@@ -1001,7 +1046,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
 // ======================= Käynnistys =======================
 async function refreshMe() { ME = await api('api/me'); }
 async function boot() {
-  try { await refreshMe(); } catch { return renderAuth(); }
+  try { await refreshMe(); } catch (e) { return e.status === 401 ? undefined : renderAuth(); } // 401: api() näytti jo oikean näkymän
   renderShell();
   connectEvents();
   route();

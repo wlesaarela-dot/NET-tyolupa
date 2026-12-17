@@ -7,3 +7,8 @@ SERVICE="tyolupa"                       # Cloud Run -palvelun nimi (sama kuin fi
 BUCKET="${PROJECT_ID}-tyolupa-data"     # Cloud Storage -ämpäri tietokannalle ja liitteille
 VAPID_SUBJECT="mailto:$(gcloud config get-value account 2>/dev/null)"  # yhteystieto push-palveluille (oletus: oma Google-tili)
 SCHEDULER_REGION="europe-west1"         # Cloud Schedulerin sijainti
+
+# Kehitystila: ei kirjautumisikkunaa, roolinvaihtopainike, kaikki näkevät saman aineiston.
+# Pidä tuotannossa "0". Kehitystilassa aseta mieluiten yhteinen pääsykoodi (ei pilkkuja).
+DEV_MODE="0"
+DEV_ACCESS_CODE=""

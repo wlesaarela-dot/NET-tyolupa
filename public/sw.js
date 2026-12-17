@@ -1,5 +1,5 @@
 // TYÖLUPA service worker: sovelluskuoren välimuisti ja push-ilmoitukset
-const CACHE = 'tyolupa-v2';
+const CACHE = 'tyolupa-v3';
 // Kaikki polut suhteessa service workerin sijaintiin, jotta sovellus toimii myös alipolussa (esim. /NET/)
 const BASE = new URL('./', self.location).pathname;
 const SHELL = ['', 'index.html', 'app.js', 'styles.css', 'icon.svg', 'manifest.webmanifest'].map((p) => BASE + p);
