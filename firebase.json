@@ -1,11 +1,8 @@
 {
   "hosting": {
     "public": "build/hosting",
-    "redirects": [
-      { "source": "/NET", "destination": "/NET/", "type": 301 }
-    ],
     "rewrites": [
-      { "source": "/NET/api/**", "run": { "serviceId": "tyolupa", "region": "europe-north1" } }
+      { "source": "/api/**", "run": { "serviceId": "tyolupa", "region": "europe-north1" } }
     ],
     "headers": [
       { "source": "**/*.@(html|js|css|webmanifest)", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] },

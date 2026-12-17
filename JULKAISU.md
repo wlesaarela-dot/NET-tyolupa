@@ -1,14 +1,14 @@
 # TYÖLUPA – julkaisu Firebase Hostingiin ja Cloud Runiin
 
-Selainsovellus (`public/`) tarjoillaan Firebase Hostingista, ja kaikki API-pyynnöt ohjataan Cloud Run -palveluun, jossa Node-palvelin pyörii. Sovellus toimii alipolun alla (oletus `https://maxville.fi/NET/`, asetus `BASE_PATH`) tai domainin juuressa (`BASE_PATH=""`).
+Selainsovellus (`public/`) tarjoillaan Firebase Hostingista, ja kaikki API-pyynnöt ohjataan Cloud Run -palveluun, jossa Node-palvelin pyörii. Suositeltu osoite on alidomain `https://net.maxville.fi/` (`BASE_PATH=""`). Sovellus toimii tarvittaessa myös alipolussa, esim. `/NET/` (`BASE_PATH="/NET"`).
 
 ```
-selain ──► Firebase Hosting (maxville.fi, HTTPS)
-             ├─ /NET/          public/ (staattinen)
-             └─ /NET/api/** ─► Cloud Run "tyolupa" (europe-north1, 1 instanssi)
+selain ──► Firebase Hosting, projekti net-tyolupa (net.maxville.fi, HTTPS)
+             ├─ /          public/ (staattinen)
+             └─ /api/** ─► Cloud Run "tyolupa" (europe-north1, 1 instanssi)
                                ├─ SQLite /data/tyolupa.db ──Litestream──► gs://ÄMPÄRI/db
                                └─ /data/uploads  = Cloud Storage -liitos gs://ÄMPÄRI/uploads
-Cloud Scheduler ─ 5 min välein ─► POST /NET/api/cron/tick (vanhenemisvaroitukset)
+Cloud Scheduler ─ 5 min välein ─► POST /api/cron/tick (vanhenemisvaroitukset)
 ```
 
 ## Miksi näin
@@ -26,7 +26,7 @@ Cloud Scheduler ─ 5 min välein ─► POST /NET/api/cron/tick (vanhenemisvaro
 | SSE-virta sulkeutuu 50 s välein (`SSE_MAX_SECONDS`), selain yhdistää uudelleen ja hakee näkymän | Hostingin kautta pyyntö katkeaa 60 sekunnissa |
 | `POST /api/cron/tick` (avain `X-Cron-Secret`) | Cloud Run ei aja taustatöitä ilman pyyntöjä |
 | `GET /api/health` | Terveystarkistus |
-| Selainsovelluksen polut suhteellisiksi, palvelimelle `BASE_PATH`, evästeen polku `/NET` | Sovellus toimii alipolussa `/NET/`. Eväste ei sekoitu saman domainin muihin sovelluksiin |
+| Selainsovelluksen polut suhteellisiksi, palvelimelle `BASE_PATH`, evästeen polku seuraa sitä | Sovellus toimii myös alipolussa (esim. `/NET/`), eikä eväste sekoitu saman domainin muihin sovelluksiin |
 | `Cache-Control: private, no-store` kaikkiin `/api`-vastauksiin | CDN ei saa tallentaa käyttäjäkohtaisia vastauksia |
 | `Dockerfile`, `deploy/` | Litestream, käynnistysskripti, asennus- ja julkaisuskriptit |
 
@@ -48,27 +48,37 @@ bash deploy/setup.sh     # kerran: rajapinnat, ämpäri, palvelutili, salaisuude
 bash deploy/deploy.sh    # kontti Cloud Runiin, ajastin, Firebase Hosting
 ```
 
-Sen jälkeen sovellus vastaa osoitteessa `https://net-tyolupa.web.app/NET/`. Avaa se ja rekisteröi tilaajaorganisaatio. Testiaineiston (`npm run seed`) voi ajaa vain paikallisesti, joten tyhjästä aloittaminen on tuotannossa oikea tapa.
+Sen jälkeen sovellus vastaa osoitteessa `https://net-tyolupa.web.app/`. Avaa se ja rekisteröi tilaajaorganisaatio. Testiaineiston (`npm run seed`) voi ajaa vain paikallisesti, joten tyhjästä aloittaminen on tuotannossa oikea tapa.
 
 Myöhemmät päivitykset: `bash deploy/deploy.sh` (tai `run` / `hosting` erikseen).
 
-## Domain: maxville.fi/NET
+## Domain
 
-Yksi domain voi olla liitettynä vain yhteen Firebase Hosting -sivustoon, ja Hosting voi ohjata pyyntöjä vain saman projektin Cloud Runiin. Siksi tapa riippuu siitä, missä `maxville.fi` on nyt.
+`maxville.fi` on jo Firebase Hostingissa toisessa projektissa. Yhden domainin voi liittää vain yhteen Hosting-sivustoon, ja Hostingin `run`-ohjaus toimii vain saman projektin Cloud Runiin. Siksi polku `maxville.fi/NET` ei voi osoittaa suoraan projektiin net-tyolupa.
 
-**A. maxville.fi ei ole käytössä, tai sen voi siirtää projektiin net-tyolupa**
-1. Firebase-konsoli (net-tyolupa) → **Hosting** → **Add custom domain** → `maxville.fi` (ja halutessa `www.maxville.fi`).
-2. Lisää Firebasen näyttämät DNS-tietueet (TXT + A) domainin DNS-palveluun.
-3. Odota. Todennus vie yleensä minuutteja, SSL-varmenne enintään 24 h.
-4. Sovellus näkyy osoitteessa `https://maxville.fi/NET/`. Domainin juureen voi lisätä oman etusivun kansioon `build/hosting/` (esim. tiedosto `index.html`).
+### Suositus: alidomain net.maxville.fi
 
-**B. maxville.fi on jo Firebase Hostingissa toisessa projektissa**
-Domainia ei voi liittää kahteen projektiin. Vaihtoehdot:
-- Julkaise TYÖLUPA samaan projektiin kuin nykyinen sivusto: aseta `PROJECT_ID` siihen projektiin ja lisää nykyisen sivuston `firebase.json`-tiedostoon ohjaus `/NET/api/**` → Cloud Run `tyolupa` sekä kansio `NET/` julkaistaviin tiedostoihin.
-- Tai käytä alidomainia, esim. `net.maxville.fi`, projektissa net-tyolupa (`BASE_PATH=""`). Tämä on yksinkertaisin, eikä nykyiseen sivustoon kosketa.
+Nykyiseen maxville.fi-sivustoon ei tarvitse koskea, ja projektit pysyvät erillään.
 
-**C. maxville.fi on muualla (esim. webhotelli, WordPress)**
-Polku `/NET` toimii vain, jos nykyinen palvelin osaa välittää sen eteenpäin osoitteeseen `https://net-tyolupa.web.app/NET/` (käänteinen välityspalvelin). Webhotelleissa tämä ei yleensä onnistu, joten käytä alidomainia `net.maxville.fi` kuten kohdassa B.
+1. Pidä `deploy/config.sh`:ssa `BASE_PATH=""`.
+2. Firebase-konsoli, projekti **net-tyolupa** → **Hosting** → **Add custom domain** → `net.maxville.fi`.
+3. Lisää Firebasen näyttämät DNS-tietueet (yleensä TXT ja A) siihen palveluun, jossa maxville.fi:n DNS on. Tietueet koskevat vain alidomainia `net`, joten pääsivusto ei muutu.
+4. Odota. Todennus vie yleensä minuutteja, SSL-varmenne enintään 24 h.
+5. Valinnainen: jos haluat, että `maxville.fi/NET` vie sovellukseen, lisää **toisen projektin** `firebase.json`-tiedostoon uudelleenohjaus ja julkaise se siellä:
+   ```json
+   "redirects": [
+     { "source": "/NET", "destination": "https://net.maxville.fi/", "type": 302 },
+     { "source": "/NET/**", "destination": "https://net.maxville.fi/", "type": 302 }
+   ]
+   ```
+   Osoiterivillä näkyy tämän jälkeen net.maxville.fi.
+
+### Vaihtoehto: maxville.fi/NET aidosti samassa osoitteessa
+
+Tämä onnistuu vain, jos TYÖLUPA julkaistaan samaan Firebase-projektiin kuin maxville.fi. En suosittele sitä:
+- Cloud Run, ämpäri ja salaisuudet pitää luoda siihen projektiin (`PROJECT_ID` = toinen projekti, `BASE_PATH="/NET"`).
+- Hosting-julkaisu korvaa aina koko sivuston sisällön. TYÖLUPAn tiedostot (`NET/`-kansio) ja ohjaus `/NET/api/**` pitää lisätä toisen projektin omaan julkaisukansioon ja `firebase.json`-tiedostoon. Muuten kahden repon julkaisut pyyhkivät toistensa tiedostot.
+- Tämän repon `deploy.sh hosting` -vaihetta ei voi silloin käyttää.
 
 Push-ilmoitukset ja PWA-asennus toimivat vain HTTPS:llä, joten testaa niitä vasta, kun varmenne on valmis.
 
