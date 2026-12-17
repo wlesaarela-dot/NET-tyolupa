@@ -54,4 +54,9 @@ module.exports = function seedExtra() {
     cust, water, cont, `KL-${y}-0001`, 'excavation', 'WO-24019', 'Vesijohdon vuodon kaivu', 'Piha-alue, kaivo K3',
     iso(-1), iso(6), 0, 'approved', tj, tj, iso(-1), '{}').lastInsertRowid;
   q.run(`INSERT INTO permit_workers VALUES (?,?)`, kl, matti);
+  // Osastot: säiliötyö kattilalaitokselle, kaivu omalle vedenkäsittelyn osastolle
+  const dKattila = q.get(`SELECT id FROM departments WHERE name='Kattilalaitos'`).id;
+  const dVesi = q.run(`INSERT INTO departments (org_id,name) VALUES (?,?)`, cust, 'Vedenkäsittely').lastInsertRowid;
+  q.run(`UPDATE permits SET department_id=? WHERE number=?`, dKattila, `SL-${y}-0001`);
+  q.run(`UPDATE permits SET department_id=? WHERE id=?`, dVesi, kl);
 };

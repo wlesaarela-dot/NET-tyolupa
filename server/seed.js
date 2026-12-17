@@ -23,6 +23,9 @@ user(cont, 'urakoitsija@demo.fi', 'Ulla Urakoitsija', 'contractor_admin');
 const matti = user(cont, 'matti@demo.fi', 'Matti Asentaja', 'worker', PW, '040 123 4567');
 const pekka = user(cont, 'pekka@demo.fi', 'Pekka Hitsaaja', 'worker', null); // kutsuttu, ei vielä tunnusta
 
+// Osastot (tuotantolinjat): käyttäjä valitsee asetuksista, mitä osastoja tarkastelee
+const dKattila = q.run(`INSERT INTO departments (org_id,name) VALUES (?,?)`, cust, 'Kattilalaitos').lastInsertRowid;
+const dApu = q.run(`INSERT INTO departments (org_id,name) VALUES (?,?)`, cust, 'Apujärjestelmät').lastInsertRowid;
 const plant = q.run(`INSERT INTO plants (org_id,name,location,description) VALUES (?,?,?,?)`, cust, 'Voimalaitos 1', 'Teollisuustie 1', 'Kattilalaitos ja apujärjestelmät').lastInsertRowid;
 q.run(`INSERT INTO plants (org_id,name,location) VALUES (?,?,?)`, cust, 'Vedenkäsittely', 'Teollisuustie 3');
 // Laiterakenne puuna: järjestelmä › laite › osalaite
@@ -37,6 +40,9 @@ eq('310-M-102', 'Pumpun 2 moottori M2', 'Sähkömoottori 90 kW', 'Sähkö 400 V,
 const s320 = eq('320', 'Lauhdejärjestelmä', 'Järjestelmä', null);
 const t01 = eq('320-T-001', 'Lauhdesäiliö', 'Säiliö', 'Paine, lämpö, kemikaalit (hydratsiini)', s320);
 const s330 = eq('330', 'Paineilmajärjestelmä', 'Järjestelmä', null);
+// Osasto järjestelmätasolla, alalaitteet perivät
+q.run(`UPDATE equipment SET department_id=? WHERE id IN (?,?)`, dKattila, s310, s320);
+q.run(`UPDATE equipment SET department_id=? WHERE id=?`, dApu, s330);
 eq('330-K-001', 'Ilmakompressori', 'Ruuvikompressori', 'Sähkö 400 V, paineilma 8 bar', s330);
 
 const year = new Date().getFullYear();
@@ -84,6 +90,10 @@ q.run(`INSERT INTO hour_entries (customer_id,contractor_id,worker_id,work_number
   cust, cont, matti, 'WO-24018', hot, iso(-2.5), iso(-0.5), 2, 'Kannakkeen sovitus ja hitsaus', 'submitted', matti);
 q.run(`INSERT INTO hour_entries (customer_id,contractor_id,worker_id,work_number,start_at,end_at,hours,description,warning,status,entered_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
   cust, cont, matti, 'WO-24017', iso(-26), iso(-22), 4, 'Valmistelut', 'Tunteja merkitty ajalle, jolloin työlupa ei ollut voimassa', 'submitted', matti);
+
+// Kaikki esimerkkiluvat ja -NET-listat koskevat kattilalaitoksen laitteita
+q.run(`UPDATE permits SET department_id=? WHERE org_id=?`, dKattila, cust);
+q.run(`UPDATE net_forms SET department_id=? WHERE org_id=?`, dKattila, cust);
 
 return true;
 }

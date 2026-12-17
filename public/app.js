@@ -82,6 +82,25 @@ const isOperator = () => role() === 'operator';
 const isAdmin = () => role() === 'admin';
 const isContractorAdmin = () => role() === 'contractor_admin';
 
+// ======================= Osastot =======================
+// Tilaajan käyttäjä valitsee asetuksista, minkä osastojen työt tilannekuvassa ja listoissa näkyvät.
+// Työntekijä ja urakoitsija näkevät muutenkin vain omat lupansa, joten valinta ei koske heitä.
+const depts = () => (isCustomer() ? ME?.departments || [] : []);
+const deptName = (id) => depts().find((d) => d.id === Number(id))?.name || '';
+const selectedDepts = () => (ME?.user.prefs?.departments || []).filter((id) => depts().some((d) => d.id === id));
+const deptOptions = (cur, empty = '– ei osastoa –') => `<option value="">${esc(empty)}</option>${depts().map((d) => `<option value="${d.id}" ${sel(d.id, cur)}>${esc(d.name)}</option>`).join('')}`;
+// Laitteen osasto: oma tai lähimmän yläposition (eqs = laitoksen laitteet)
+function eqDept(eqs, id) {
+  for (let e = eqs.find((x) => x.id === Number(id)), i = 0; e && i < 50; e = eqs.find((x) => x.id === e.parent_id), i++) if (e.department_id) return e.department_id;
+  return null;
+}
+// Ilmoitus listan yläpuolelle, kun näkymä on rajattu osastoihin
+function deptScope() {
+  const ids = selectedDepts();
+  if (!ids.length) return '';
+  return `<div class="dept-scope small">🏷 Näytetään osastot: <b>${ids.map((id) => esc(deptName(id))).join(', ')}</b> sekä osastoon kohdistamattomat. <a href="#/settings">Muuta</a></div>`;
+}
+
 // ======================= Teema =======================
 function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); $('meta[name=theme-color]').content = t === 'dark' ? '#1e1f21' : '#f3f5f8'; }
 const themeSwitch = () => `<label class="switch"><input type="checkbox" id="themeToggle" ${document.documentElement.dataset.theme === 'dark' ? 'checked' : ''}><span class="tr"></span><span>Tumma tila</span></label>`;
@@ -321,11 +340,12 @@ async function viewDashboard(_, query, soft) {
       ${permitCards(permits) || '<p class="muted">Ei avoimia työlupia.</p>'}`);
   }
   const netCount = Object.fromEntries(d.nets.map((n) => [n.status, n.n]));
-  const [nets, expiringList] = [await api('api/nets?status=open'), d.expiring];
+  const [nets, openPermits, expiringList] = [...await Promise.all([api('api/nets?status=open'), api('api/permits?status=open')]), d.expiring];
   r(`<div class="topbar"><h1>Tilannekuva</h1>
       ${isManager() ? '<a class="btn primary" href="#/permits/new">+ Uusi työlupa</a><a class="btn" href="#/nets/new">+ Uusi NET</a>' : ''}
       ${ME.org.display_token ? `<a class="btn" target="_blank" href="board.html?t=${esc(ME.org.display_token)}">📺 Valvomonäyttö</a>` : ''}</div>
     ${pushPrompt()}
+    ${deptScope()}
     <div class="grid cols-4">
       <a class="stat ok" href="#/permits?status=approved"><div class="n">${d.approved}</div><div class="l">Voimassa olevat työluvat</div></a>
       <a class="stat ${d.waiting_net ? 'warn' : ''}" href="#/permits?status=waiting_net"><div class="n">${d.waiting_net}</div><div class="l">Odottaa NET-tilaa</div></a>
@@ -337,6 +357,8 @@ async function viewDashboard(_, query, soft) {
       <a class="stat ${d.hour_warnings ? 'danger' : ''}" href="#/hours"><div class="n">${d.hours_pending}</div><div class="l">Tuntikirjaukset kuitattavana${d.hour_warnings ? ` · ${d.hour_warnings} varoitusta` : ''}</div></a>
     </div>
     ${expiringList.length ? `<div class="alert danger" style="margin-top:1rem"><b>Työluvat, jotka vanhenevat pian tai ovat vanhentuneet ilman kuittausta</b><ul>${expiringList.map((p) => `<li><a href="#/permits/${p.id}">${esc(p.number)} ${esc(p.title)}</a> – voimassa ${fmt(p.valid_to)} asti ${new Date(p.valid_to) < new Date() ? tag('VANHENTUNUT', 'solid danger') : ''}</li>`).join('')}</ul></div>` : ''}
+    <h2>Avoimet työluvat</h2>
+    ${permitCards(openPermits) || '<p class="muted">Ei avoimia työlupia.</p>'}
     <h2>Avoimet NET-tilat</h2>
     ${netTable(nets) || '<p class="muted">Ei avoimia NET-tiloja.</p>'}`);
 }
@@ -364,7 +386,7 @@ function permitCards(list) {
     const expired = p.status === 'approved' && p.valid_to && new Date(p.valid_to) < new Date();
     return `<a class="pcard s-${p.status} ${expired ? 'expired' : ''}" href="#/permits/${p.id}">
       <div class="row1"><span>${PERMIT_ICON[p.type]}</span><span class="t">${esc(p.title)}</span>${permitStatusTag(p)}</div>
-      <div class="small muted">${esc(p.number || '')} · ${esc(PERMIT_TYPES[p.type])}${p.work_number ? ` · työnro ${esc(p.work_number)}` : ''}${p.plant_name ? ` · ${esc(p.plant_name)}` : ''}</div>
+      <div class="small muted">${esc(p.number || '')} · ${esc(PERMIT_TYPES[p.type])}${p.work_number ? ` · työnro ${esc(p.work_number)}` : ''}${p.plant_name ? ` · ${esc(p.plant_name)}` : ''}${p.department_name ? ` · 🏷 ${esc(p.department_name)}` : ''}</div>
       <div class="small">${fmt(p.valid_from)} – ${fmt(p.valid_to)}${p.worker_names ? ` · 👷 ${esc(p.worker_names)}` : ''}</div>
       ${p.requires_net ? `<div class="small" style="margin-top:.3rem">NET: ${p.net_number ? `${esc(p.net_number)} ${tag(NET_STATUS[p.net_status]?.[0] || '', NET_STATUS[p.net_status]?.[1] || 'muted')}` : tag('NET-kaavake puuttuu', 'warn')}</div>` : ''}
     </a>`;
@@ -382,6 +404,7 @@ async function viewPermits(_, query, soft) {
       <input name="q" placeholder="Hae otsikko, numero, työnumero" value="${esc(query.q || '')}" style="max-width:280px">
       <button class="btn">Hae</button>
     </form>
+    ${deptScope()}
     ${permitCards(list) || '<p class="muted">Ei työlupia.</p>'}`);
   $('#filt').onsubmit = (e) => { e.preventDefault(); const f = formData(e.target); location.hash = '#/permits?' + new URLSearchParams(Object.entries(f).filter(([, v]) => v !== undefined)); };
   $$('#filt select').forEach((s) => (s.onchange = () => $('#filt').requestSubmit()));
@@ -417,6 +440,7 @@ async function viewPermitForm(id, query) {
         <div class="field"><label>Laite / positio</label><select name="equipment_id" id="peq"><option value="">–</option></select></div>
         <div class="field"><label>Työkohde / sijainti</label><input name="location" value="${esc(p.location)}"></div>
       </div>
+      ${isCustomer() && depts().length ? `<div class="grid cols-3"><div class="field"><label>Osasto</label><select name="department_id" id="pdept">${deptOptions(p.department_id)}</select><div class="hint">Täyttyy laitteen osastosta</div></div></div>` : ''}
       ${p.status !== 'template' ? `<div class="grid cols-2">
         <div class="field"><label>Voimassa alkaen</label><input type="datetime-local" name="valid_from" id="vfrom" value="${toLocalInput(p.valid_from)}"></div>
         <div class="field"><label>Voimassa asti</label><input type="datetime-local" name="valid_to" id="vto" value="${toLocalInput(p.valid_to)}"></div>
@@ -446,11 +470,14 @@ async function viewPermitForm(id, query) {
     const t = $('#ptype').value;
     $('#checklist').innerHTML = Object.entries(CHECKLISTS[t]).map(([k, l]) => `<label class="check"><input type="checkbox" class="cl" value="${k}" ${p.checklist?.[k] ? 'checked' : ''}> ${esc(l)}</label>`).join('');
   };
+  let eqs = [];
   const loadEq = async () => {
     const pid = $('#pplant').value;
-    const eqs = pid ? await api(`api/plants/${pid}/equipment`) : [];
+    eqs = pid ? await api(`api/plants/${pid}/equipment`) : [];
     $('#peq').innerHTML = '<option value="">–</option>' + eqOptions(eqs, p.equipment_id);
   };
+  // Laitteen valinta täyttää osaston (jos laitteelle on määritetty osasto)
+  $('#peq').onchange = () => { const d = eqDept(eqs, $('#peq').value); if (d && $('#pdept')) $('#pdept').value = d; };
   const toggleNet = () => { const s = $('#netsel'); if (s) s.style.display = $('#reqnet').checked ? '' : 'none'; };
   $('#ptype').onchange = renderChecklist; $('#pplant').onchange = loadEq; $('#reqnet').onchange = toggleNet;
   renderChecklist(); loadEq(); toggleNet();
@@ -461,7 +488,7 @@ async function viewPermitForm(id, query) {
     f.workers = (f.workers || []).map(Number);
     if (!f.requires_net) f.net_id = '';
     if (f.net_id === 'new') {
-      const n = await api('api/nets', { method: 'POST', body: { title: f.title || 'NET', plant_id: f.plant_id || null, description: f.description } });
+      const n = await api('api/nets', { method: 'POST', body: { title: f.title || 'NET', plant_id: f.plant_id || null, equipment_id: f.equipment_id || null, department_id: f.department_id || null, description: f.description } });
       f.net_id = n.id;
       toast(`NET-kaavake ${n.number} luotu. Lisää siihen erotuskohdat.`, 'success');
     }
@@ -508,7 +535,7 @@ async function viewPermit(id, _, soft) {
         <dt>Tilaaja</dt><dd>${esc(p.customer_name)}</dd>
         <dt>Urakoitsija</dt><dd>${esc(p.contractor_name || 'Oma henkilöstö')}</dd>
         <dt>Työnumero</dt><dd>${esc(p.work_number || '–')}${p.work_number && (isCustomer() || isContractorAdmin()) ? ` <span class="muted small">(${fmtH(p.hours_total)} h kirjattu)</span>` : ''}</dd>
-        <dt>Laitos</dt><dd>${esc(p.plant_name || '–')}</dd>
+        <dt>Laitos</dt><dd>${esc(p.plant_name || '–')}</dd>${p.department_name ? `<dt>Osasto</dt><dd>${esc(p.department_name)}</dd>` : ''}
         <dt>Laite</dt><dd>${p.equipment ? `<a href="#/equipment/${p.equipment.id}">${esc(p.equipment.position)} ${esc(p.equipment.name)}</a>` : '–'}</dd>
         <dt>Sijainti</dt><dd>${esc(p.location || '–')}</dd>
         <dt>Voimassa</dt><dd>${fmt(p.valid_from)} – ${fmt(p.valid_to)}</dd>
@@ -554,6 +581,7 @@ async function viewNets(_, query, soft) {
       ${isPlanner() ? '<a class="btn" href="#/net-library">📚 NET-kirjasto</a><a class="btn primary" href="#/nets/new">+ Uusi NET-lukituslista</a>' : ''}</div>
     <div class="tabs" style="max-width:760px">${[...(isPlanner() ? [['draft', 'Luonnokset']] : []), ['open', 'Avoimet'], ['ready', 'Valmiit'], ['released', 'Puretut'], ['', 'Kaikki']].map(([v, l]) => `<a href="#/nets?status=${v}" class="${v === status ? 'on' : ''}">${l}</a>`).join('')}</div>
     ${status === 'draft' ? '<p class="muted small">Luonnokset eivät näy operaattorien tabletilla ennen kuin ne lähetetään kentälle.</p>' : ''}
+    ${deptScope()}
     ${netTable(list) || '<p class="muted">Ei NET-kaavakkeita.</p>'}`);
 }
 // NET-kirjaston kortti: aiempi lukituslista tai pohja kohtineen, uudelleenkäyttö yhdellä painalluksella
@@ -598,6 +626,7 @@ async function viewNetNew(_, query) {
             <datalist id="poslist"></datalist><input type="hidden" name="equipment_id" id="poseq"><div class="hint" id="poshint">Positiolla näet, mitä lukituksia kohteeseen on tehty aiemmin.</div></div>
           <div class="field"><label>Otsikko</label><input name="title" required placeholder="esim. Syöttövesipumppu 1 laakerinvaihto"></div>
           <div class="field"><label>Laitos</label><select name="plant_id" id="plantSel"><option value="">–</option>${plants.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
+          ${depts().length ? `<div class="field"><label>Osasto</label><select name="department_id" id="deptSel">${deptOptions('', '– laitteen mukaan / ei osastoa –')}</select></div>` : ''}
           <div class="field"><label>Kuvaus</label><textarea name="description"></textarea></div>
           <button class="btn primary">Luo tyhjä lista ja lisää kohdat</button></form>
         ${templates.length ? `<div class="panel"><h3>Toistuva työ? Käytä tallennettua pohjaa</h3><div class="actions">${templates.map((t) => `<button class="btn" data-tpl="${t.id}">🗂 ${esc(t.template_name || t.title)}</button>`).join('')}</div></div>` : ''}
@@ -605,7 +634,7 @@ async function viewNetNew(_, query) {
       <div id="hist"><div class="panel"><h3>2. Aiemmat lukitukset tälle positiolle</h3><p class="muted">Valitse positio, niin aiemmin tehdyt lukituslistat näkyvät tässä. Hyvän listan voi ottaa pohjaksi, eikä samaa työtä tarvitse tehdä uudelleen.</p></div></div>
     </div>`);
   const form = $('#nf');
-  const body = (extra = {}) => { const b = formData(form); if (!b.equipment_id) delete b.equipment_id; return { ...b, ...extra }; };
+  const body = (extra = {}) => { const b = formData(form); if (!b.equipment_id) delete b.equipment_id; if (!b.department_id) delete b.department_id; return { ...b, ...extra }; };
   const showHistory = async (eq) => {
     $('#poseq').value = eq ? eq.id : '';
     $('#poshint').textContent = eq ? `${eq.name} · ${eq.plant_name}` : 'Positiolla näet, mitä lukituksia kohteeseen on tehty aiemmin.';
@@ -715,7 +744,8 @@ async function viewNet(id, _, soft) {
       <div>
         <div class="panel"><h3>Tiedot</h3><dl class="kv">
           <dt>Positio</dt><dd>${n.eq_position ? `<span class="mono">${esc(n.eq_position)}</span> ${esc(n.eq_name)}` : '–'}</dd>
-          <dt>Laitos</dt><dd>${esc(n.plant_name || '–')}</dd><dt>Laatija</dt><dd>${esc(n.created_by_name || '–')}</dd>
+          <dt>Laitos</dt><dd>${esc(n.plant_name || '–')}</dd>
+          ${depts().length ? `<dt>Osasto</dt><dd>${canEdit ? `<select id="netDept" style="max-width:220px">${deptOptions(n.department_id)}</select>` : esc(n.department_name || '–')}</dd>` : ''}<dt>Laatija</dt><dd>${esc(n.created_by_name || '–')}</dd>
           <dt>Kentälle</dt><dd>${n.sent_at ? `${esc(n.sent_by_name)}, ${fmt(n.sent_at)}` : '–'}</dd>
           <dt>Valmis</dt><dd>${n.ready_at ? `${esc(n.ready_by_name)}, ${fmt(n.ready_at)}` : '–'}</dd>
           <dt>Purettu</dt><dd>${n.released_at ? `${esc(n.released_by_name)}, ${fmt(n.released_at)}` : '–'}</dd></dl>
@@ -730,6 +760,7 @@ async function viewNet(id, _, soft) {
       </div>
     </div>`);
   const reload = () => viewNet(id, {}, true);
+  $('#netDept')?.addEventListener('change', async (e) => { if (await act(() => api(`api/nets/${id}`, { method: 'PUT', body: { department_id: e.target.value || null } }), 'Osasto tallennettu')) reload(); });
   const pointAct = async (pid, action) => {
     const body = {};
     if (action === 'isolate') { const ln = $(`.lockno[data-pid="${pid}"]`)?.value; if (ln) body.lock_no = ln; }
@@ -1093,6 +1124,8 @@ async function viewEquipment(id) {
         <div class="field"><label>Positio</label><input name="position" value="${esc(e.position)}" ${isManager() ? '' : 'disabled'}></div>
         <div class="field"><label>Nimi</label><input name="name" value="${esc(e.name)}" ${isManager() ? '' : 'disabled'}></div>
         <div class="field"><label>Tyyppi</label><input name="type" value="${esc(e.type)}" ${isManager() ? '' : 'disabled'}></div>
+        ${depts().length ? `<div class="field"><label>Osasto</label><select name="department_id" ${isManager() ? '' : 'disabled'}>${deptOptions(e.department_id, e.parent_id ? `– peritään yläpositiosta${e.effective_department_id && !e.department_id ? ` (${deptName(e.effective_department_id)})` : ''} –` : '– ei osastoa –')}</select>
+          <div class="hint">Alalaitteet perivät osaston. Uuden työluvan ja NET-listan osasto täyttyy laitteen mukaan.</div></div>` : ''}
         <div class="field"><label>Energialähteet</label><textarea name="energy_sources" ${isManager() ? '' : 'disabled'}>${esc(e.energy_sources)}</textarea></div>
         <div class="field"><label>Huomiot</label><textarea name="notes" ${isManager() ? '' : 'disabled'}>${esc(e.notes)}</textarea></div>
         ${isManager() ? '<div class="actions"><button class="btn primary">Tallenna</button>' + (isAdmin() ? '<button type="button" class="btn danger" id="delEq">Poista laite</button>' : '') + '</div>' : ''}</form>
@@ -1253,6 +1286,7 @@ async function viewSettings() {
         <h3>Vaihda salasana</h3><form id="pwf" data-nodirty><div class="field"><input type="password" name="current" placeholder="Nykyinen salasana" required></div>
           <div class="field"><input type="password" name="password" placeholder="Uusi salasana (väh. 8)" minlength="8" required></div><button class="btn">Vaihda</button></form>
       </div>
+      ${isCustomer() && (depts().length || isAdmin()) ? deptSettingsPanel() : ''}
       <div class="panel"><h3>Yritys</h3><dl class="kv"><dt>Nimi</dt><dd>${esc(ME.org.name)}</dd><dt>Y-tunnus</dt><dd>${esc(ME.org.business_id || '–')}</dd>
         ${ME.org.join_code ? `<dt>${isCustomer() ? 'Liittymiskoodi urakoitsijoille' : 'Yrityskoodi työntekijöille'}</dt><dd class="mono" style="font-size:1.2rem;color:var(--accent)">${esc(ME.org.join_code)}</dd>` : ''}</dl>
         <h3>${isCustomer() ? 'Urakoitsijat' : 'Tilaajat'}</h3>${links.map((l) => `<div>• ${esc(l.name)} <span class="muted small">${esc(l.business_id || '')}</span></div>`).join('') || '<p class="muted">Ei vielä yhtään.</p>'}
@@ -1276,7 +1310,38 @@ async function viewSettings() {
   $('#pwf').onsubmit = async (e) => { e.preventDefault(); if (await act(() => api('api/auth/password', { method: 'POST', body: formData(e.target) }), 'Salasana vaihdettu')) e.target.reset(); };
   $('#lf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/org/links', { method: 'POST', body: formData(e.target) }), 'Liitetty tilaajaan')) viewSettings(); });
   $('#sf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/org', { method: 'PUT', body: { settings: formData(e.target) } }), 'Asetukset tallennettu')) { await refreshMe(); viewSettings(); } });
+  bindDeptSettings();
   $('#newToken')?.addEventListener('click', async () => { if (confirm('Vanha näyttöosoite lakkaa toimimasta. Jatketaanko?') && await act(() => api('api/org/display-token', { method: 'POST' }))) { await refreshMe(); viewSettings(); } });
+}
+
+// Osastovalinta (jokainen tilaajan käyttäjä itselleen) ja osastojen ylläpito (pääkäyttäjä)
+function deptSettingsPanel() {
+  const chosen = new Set(selectedDepts());
+  return `<div class="panel" id="deptPanel"><h3>🏷 Tarkasteltavat osastot</h3>
+    ${depts().length ? `<p class="muted small">Valitse osastot, joiden työluvat ja NET-tilat näet tilannekuvassa ja listoissa. Jos mitään ei ole valittu, näet kaikki. Osastoon kohdistamattomat työt näkyvät aina.</p>
+      <form id="deptf" data-nodirty><div class="checks">${depts().map((d) => `<label class="check"><input type="checkbox" name="dept" value="${d.id}" ${chosen.has(d.id) ? 'checked' : ''}> ${esc(d.name)}</label>`).join('')}</div>
+      <div class="actions" style="margin-top:.6rem"><button class="btn primary">Tallenna valinta</button><button type="button" class="btn ghost" id="deptAll">Näytä kaikki</button></div></form>`
+    : '<p class="muted small">Osastoja ei ole vielä määritetty. Lisää ne alla, niin käyttäjät voivat rajata näkymänsä esim. tuotantolinjan mukaan.</p>'}
+    ${isAdmin() ? `<h3 style="margin-top:1rem">Osastojen ylläpito</h3>
+      ${depts().map((d) => `<div class="actions" style="margin-bottom:.3rem"><span style="flex:1">${esc(d.name)}</span><button class="btn small ghost" data-drename="${d.id}">Nimeä</button><button class="btn small ghost" data-ddel="${d.id}">Poista</button></div>`).join('')}
+      <form id="deptAdd" class="actions" data-nodirty style="margin-top:.4rem"><input name="name" placeholder="esim. Linja 2 tai Kattilalaitos" required style="max-width:260px"><button class="btn">+ Lisää osasto</button></form>
+      <p class="hint">Kohdista osasto laitteelle (Laitokset ja konekanta), niin alalaitteet perivät sen ja uudet luvat saavat osaston automaattisesti.</p>` : ''}
+  </div>`;
+}
+function bindDeptSettings() {
+  const done = async () => { await refreshMe(); viewSettings(); };
+  const save = async (ids) => { if (await act(() => api('api/me/prefs', { method: 'PUT', body: { departments: ids } }), 'Osastovalinta tallennettu')) done(); };
+  $('#deptf')?.addEventListener('submit', (e) => { e.preventDefault(); save($$('#deptf [name=dept]').filter((c) => c.checked).map((c) => Number(c.value))); });
+  $('#deptAll')?.addEventListener('click', () => save([]));
+  $('#deptAdd')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/departments', { method: 'POST', body: formData(e.target) }), 'Osasto lisätty')) done(); });
+  $$('[data-drename]').forEach((b) => (b.onclick = async () => {
+    const name = prompt('Osaston nimi', deptName(b.dataset.drename));
+    if (name && await act(() => api(`api/departments/${b.dataset.drename}`, { method: 'PUT', body: { name } }), 'Tallennettu')) done();
+  }));
+  $$('[data-ddel]').forEach((b) => (b.onclick = async () => {
+    if (confirm(`Poistetaanko osasto ${deptName(b.dataset.ddel)}? Sen luvat, NET-listat ja laitteet jäävät ilman osastoa ja näkyvät kaikille.`)
+      && await act(() => api(`api/departments/${b.dataset.ddel}`, { method: 'DELETE' }), 'Osasto poistettu')) done();
+  }));
 }
 
 async function viewNotifications() {

@@ -256,3 +256,5 @@ details.panel[open] > summary { margin-bottom: .5rem; }
 .fphotos { display: grid; gap: .5rem; margin: .4rem 0 1rem; justify-items: start; }
 .field-view input { font-size: 1.1rem; padding: .7rem .8rem; }
 @media (max-width: 620px) { .fcards { grid-template-columns: 1fr; } }
+/* Osastorajaus */
+.dept-scope { margin: .2rem 0 .8rem; padding: .4rem .7rem; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
