@@ -91,14 +91,23 @@ sched('0004', k001, 'Ilmakompressorin huolto', 22, 30, [
   [k001, 'Paineilman ulostuloventtiili', { kind: 'kasiventtiili', setting: 'kiinni', normal_pos: 'auki' }]]);
 sched('0005', p101, 'Syöttövesipumppu 1 kytkimen tarkastus', 4, 7, [[p101, 'Moottorilähtö M1, pääkytkin Q1 (MCC-1)', { kind: 'paakytkin' }]]);
 
+// Työluvan lomake (server/permit-forms.js): A- ja B-riskit vastattu, tulityö lisäosana toisessa luvassa
+const PFS = require('./permit-forms');
+const allNo = (key) => Object.fromEntries(PFS.BASE.sections.find((x) => x.key === key).items.map(([k]) => [`${key}.${k}`, 'no']));
+const baseForm = (extra) => JSON.stringify({ v: 2, f: { ...allNo('a'), ...allNo('b'), 'c.helmet': true, 'c.glasses': true, 'c.ear': true, 'c.gloves': true, 'c.shoes': true,
+  'd.firstaid': true, 'd.extinguisher': true, 'd.exit': true, 'd.emergency': true, ...extra } });
 const permit = q.run(`INSERT INTO permits (org_id,plant_id,equipment_id,contractor_id,number,type,work_number,title,description,location,valid_from,valid_to,requires_net,net_id,status,created_by,checklist) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   cust, plant, p101, cont, `TL-${new Date().getFullYear()}-0001`, 'general', 'WO-24017', 'Syöttövesipumpun laakerinvaihto', 'Vaihdetaan pumpun NDE- ja DE-laakerit.', 'Pumppuhalli, taso 0',
-  iso(0), iso(10), 1, net, 'waiting_net', tj, '{}').lastInsertRowid;
+  iso(0), iso(10), 1, net, 'waiting_net', tj, baseForm({ 'info.level': '0', 'info.door': 'O12', 'a.elec_start': 'yes', 'a.elec_start.note': 'Pumpun moottori lukitaan NET-tilassa', 'a.mech': 'yes', 'b.lifting': 'yes', 'b.lifting.note': 'Laakerit nostetaan taljalla', 'hr.lift': true, 'hr.lift.detail': 'Ketjutalja 500 kg, nostot Matti Asentaja' })).lastInsertRowid;
 q.run(`INSERT INTO permit_workers VALUES (?,?)`, permit, matti);
 
 const hot = q.run(`INSERT INTO permits (org_id,plant_id,equipment_id,contractor_id,number,type,work_number,title,location,valid_from,valid_to,requires_net,status,created_by,approved_by,approved_at,checklist) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-  cust, plant, t01, cont, `TT-${new Date().getFullYear()}-0001`, 'hot', 'WO-24018', 'Kannakkeen hitsaus lauhdesäiliön viereen', 'Kattilahalli, taso +6',
-  iso(-3), iso(1.5), 0, 'approved', tj, tj, iso(-3), JSON.stringify({ fire_watch: true, extinguishers: true, area_cleared: true })).lastInsertRowid;
+  cust, plant, t01, cont, `TL-${new Date().getFullYear()}-0002`, 'general', 'WO-24018', 'Kannakkeen hitsaus lauhdesäiliön viereen', 'Kattilahalli, taso +6',
+  iso(-3), iso(1.5), 0, 'approved', tj, tj, iso(-3), baseForm({ 'info.level': '+6', 'b.platform': 'yes', 'b.platform.note': 'Työtaso kaiteellinen', 'hr.hot': true,
+    'h_pre.card': true, 'h_pre.alt': true, 'h_pre.inspected': true,
+    ...Object.fromEntries(PFS.ADDONS.hot.sections.find((x) => x.key === 'h_haz').items.map(([k]) => [`h_haz.${k}`, 'none'])), 'h_haz.cables': 'need',
+    'h_method.arc': true, 'h_safety.clean': true, 'h_safety.clean.by': 'contractor', 'h_safety.cables': true, 'h_safety.cables.by': 'contractor', 'h_safety.blankets': true, 'h_safety.blankets.by': 'contractor',
+    'h_ext.base': true, 'h_ext.blanket': true, 'h_watch.during': 'Pekka Hitsaaja 040 765 4321', 'h_watch.after_hours': '1', 'h_watch.after': 'Pekka Hitsaaja 040 765 4321', 'h_watch.supervisor': 'Timo Työnjohtaja' })).lastInsertRowid;
 q.run(`INSERT INTO permit_workers VALUES (?,?)`, hot, matti);
 
 q.run(`INSERT INTO site_permits (customer_id,contractor_id,worker_id,valid_from,valid_to,induction_date,card_info,status,applied_by,decided_by,decided_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,

@@ -22,6 +22,7 @@ function client() {
   };
 }
 const iso = (h) => new Date(Date.now() + h * 3600000).toISOString();
+const { filledForm } = require('./form-helpers');
 
 test('koko työlupa- ja NET-prosessi säännöt mukaan lukien', async () => {
   const cust = client(), cont = client(), worker = client(), op = client();
@@ -58,11 +59,12 @@ test('koko työlupa- ja NET-prosessi säännöt mukaan lukien', async () => {
 
   // Työlupa, joka vaatii NET-tilan → odottaa
   let permit = (await cust('POST', '/api/permits', {
-    type: 'hot', title: 'Hitsaus', work_number: 'WO-1', plant_id: plant.id, contractor_id: contMe.org.id,
-    valid_from: iso(-1), valid_to: iso(8), requires_net: true, net_id: net.id, workers: [w.id],
+    type: 'general', title: 'Hitsaus', work_number: 'WO-1', plant_id: plant.id, contractor_id: contMe.org.id,
+    valid_from: iso(-1), valid_to: iso(8), requires_net: true, net_id: net.id, workers: [w.id], checklist: filledForm(['hot']),
   })).body;
   assert.equal(permit.status, 'waiting_net');
-  assert.match(permit.number, /^TT-/);
+  assert.match(permit.number, /^TL-/);
+  assert.deepEqual(permit.addons, ['hot']);
 
   // Myöntäminen estyy: NET ei valmis ja työmaalupa puuttuu
   r = await cust('POST', `/api/permits/${permit.id}/approve`);
