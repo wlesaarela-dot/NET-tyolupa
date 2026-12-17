@@ -20,7 +20,7 @@ async function api(path, { method = 'GET', body, form } = {}) {
   else if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   const r = await fetch(path, opts);
   const data = await r.json().catch(() => ({}));
-  if (r.status === 401 && path !== 'api/auth/login') { ME = null; renderAuth(); throw new ApiError(data.error || 'Kirjaudu sisään', null, 401); }
+  if (r.status === 401 && path !== 'api/auth/login') { ME = null; renderAuth(); const e = new ApiError(data.error || 'Kirjaudu sisään', null, 401); e.silent = true; throw e; }
   if (!r.ok) throw new ApiError(data.error || 'Virhe', data.details, r.status);
   return data;
 }
@@ -31,7 +31,8 @@ function toast(msg, level = 'info', details) {
   $('#toasts').appendChild(el);
   setTimeout(() => el.remove(), details?.length ? 9000 : 4500);
 }
-const showErr = (e) => { if (e.status !== 401) toast(e.message, 'danger', e.details); };
+// Istunnon vanhenemisesta ei näytetä virhettä (kirjautumisruutu tulee esiin), mutta väärästä salasanasta näytetään
+const showErr = (e) => { if (!e.silent) toast(e.message, 'danger', e.details); };
 /** Painikkeen toiminto virheenkäsittelyllä */
 async function act(fn, okMsg) {
   try { const r = await fn(); if (okMsg) toast(okMsg, 'success'); return r; } catch (e) { showErr(e); return undefined; }

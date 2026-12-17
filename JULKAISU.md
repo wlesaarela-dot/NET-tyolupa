@@ -72,7 +72,7 @@ Jos se kysyy jotain (esim. `Y/n`), vastaa `Y`.
 bash deploy/deploy.sh
 ```
 
-Lopuksi skripti tulostaa osoitteen, esim. `https://net-tyolupa.web.app/`. Avaa se ja rekisteröi ensin tilaajaorganisaatio. Rekisteröitynyt käyttäjä on organisaationsa pääkäyttäjä.
+Lopuksi skripti tulostaa osoitteen, esim. `https://net-tyolupa.web.app/`. Avaa se ja rekisteröi ensin tilaajaorganisaatio välilehdeltä **Uusi tilaaja**. Rekisteröitynyt käyttäjä on organisaationsa pääkäyttäjä. Demotunnukset (admin@demo.fi ym.) ovat vain paikallisessa testiaineistossa, eivät julkaistussa versiossa.
 
 ### Päivitykset myöhemmin
 
