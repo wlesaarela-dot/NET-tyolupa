@@ -38,6 +38,8 @@ h3 { font-size: 1rem; margin: 1rem 0 .4rem; }
 .lockout { display: block; width: 172px; height: auto; }
 .mobile-bar .lockout { width: 130px; }
 .brand small { display: block; margin-top: .35rem; font-weight: 500; letter-spacing: 0; color: var(--muted); font-size: .75rem; }
+.sidebar .brand { justify-content: center; text-align: center; padding: .6rem .5rem 1.1rem; }
+.sidebar .brand .lockout { margin: 0 auto; }
 .nav a { display: flex; align-items: center; gap: .6rem; padding: .55rem .7rem; border-radius: 2px; color: var(--text); margin-bottom: 2px; }
 .nav a:hover { background: var(--panel); text-decoration: none; }
 .nav a.active { background: var(--panel2); color: var(--accent); font-weight: 600; }
