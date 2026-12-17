@@ -61,6 +61,22 @@ const HOUR_STATUS = { submitted: ['Odottaa kuittausta', 'warn'], approved: ['Kui
 const ROLES = { admin: 'Pääkäyttäjä', supervisor: 'Työnjohtaja', engineer: 'Tuotannon insinööri', operator: 'Operaattori (kenttälukitsija)', contractor_admin: 'Urakoitsijan pääkäyttäjä', worker: 'Työntekijä' };
 const ENERGY = ['Sähkö', 'Paine', 'Hydrauliikka', 'Pneumatiikka', 'Lämpö', 'Kemikaali', 'Mekaaninen / painovoima', 'Säteily', 'Muu'];
 const METHODS = ['Lukitus + jännitteettömyyden toteaminen', 'Turvakytkin', 'Venttiilin lukitus kiinni', 'Sokeointi / laipan irrotus', 'Paineen poisto ja toteaminen', 'Tyhjennys ja huuhtelu', 'Mekaaninen tuenta / salpaus', 'Muu'];
+
+// NET-lomakkeen lukituspisteiden tyypit (palvelimen server/net-kinds.js, tulee /api/me:n mukana)
+const NK = () => ME?.net_kinds || { groups: [], kinds: {}, measures: {} };
+const kindOf = (pt) => NK().kinds[pt.kind] || null;
+const groupOf = (pt) => kindOf(pt)?.group || 'muu';
+const groupLabel = (g) => NK().groups.find((x) => x.key === g)?.label || 'Muu';
+const UP = (s) => String(s || '').toUpperCase();
+/** Lukituspisteen tavoitetila lyhyesti: "Lukitaan KIINNI (normaalisti auki)", "0 / lukittu" */
+function pointTarget(pt) {
+  const k = kindOf(pt);
+  if (!k || k.free) return pt.method;
+  if (pt.kind === 'kasiventtiili') return `Lukitaan ${UP(pt.setting)}${pt.normal_pos ? ` · normaalisti ${pt.normal_pos}` : ''}`;
+  if (pt.kind === 'automaatio') return [...(pt.measures || []).map((m) => NK().measures[m]), pt.setting ? `lukitaan ${UP(pt.setting)}` : ''].filter(Boolean).join(' · ');
+  return k.target;
+}
+const kindTag = (pt) => `<span class="tag grp grp-${groupOf(pt)}">${esc(groupLabel(groupOf(pt)))}${kindOf(pt) && !kindOf(pt).free ? ' · ' + esc(kindOf(pt).short || kindOf(pt).label) : ''}</span>`;
 const CHECKLISTS = {
   general: { risk_assessment: 'Riskinarviointi tehty', ppe: 'Suojaimet määritetty', area_marked: 'Työalue eristetty ja merkitty', control_room: 'Valvomolle ilmoitettu', tools_ok: 'Työvälineet tarkastettu' },
   hot: { fire_watch: 'Tulityövartija nimetty', extinguishers: 'Alkusammuttimet paikalla', area_cleared: 'Palava materiaali poistettu tai suojattu', gas_measured: 'Kaasumittaus tehty', fire_alarm: 'Paloilmoitin huomioitu / ohitettu', post_watch: 'Jälkivartiointi (väh. 60 min) sovittu', hot_card: 'Tekijöillä voimassa oleva tulityökortti' },
@@ -261,6 +277,7 @@ const ROUTES = [
   [/^\/nets$/, viewNets, ['net']],
   [/^\/nets\/new$/, viewNetNew],
   [/^\/nets\/(\d+)$/, viewNet, ['net', 'permit']],
+  [/^\/nets\/(\d+)\/lomake$/, viewNetSheet, ['net']],
   [/^\/net-library$/, viewNetLibrary],
   [/^\/field$/, viewField, ['net']],
   [/^\/field\/(\d+)$/, viewFieldNet, ['net']],
@@ -684,6 +701,41 @@ async function viewNetLibrary(_, query) {
   $('#lf').onsubmit = (e) => { e.preventDefault(); run(); };
   run();
 }
+// Lukituspisteen tyypin valinta: ryhmä (Käyttö / Sähkö / Automaatio / Muu) → tyyppi pikanapeista → vain tyypin omat kentät
+const posRadios = (name, opts, cur) => `<div class="seg">${opts.map(([v, l]) => `<label><input type="radio" name="${name}" value="${v}" ${v === (cur ?? '') ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>`;
+function kindFieldsHtml(kind) {
+  const k = NK().kinds[kind];
+  if (!k) return '';
+  const energy = (def) => `<div class="field"><label>Energiamuoto</label><select name="energy_type">${ENERGY.map((x) => `<option ${x === def ? 'selected' : ''}>${x}</option>`).join('')}</select></div>`;
+  if (k.free) return `<div class="grid cols-2">${energy()}<div class="field"><label>Erotustapa</label><select name="method">${METHODS.map((x) => `<option>${x}</option>`).join('')}</select></div></div>
+    <label class="check"><input type="checkbox" name="manual_valve"> 🖐 Operaattori ottaa kohteesta todistuskuvan</label>`;
+  if (kind === 'kasiventtiili') return `<div class="grid cols-2">
+      <div class="field"><label>Lukitaan asentoon</label>${posRadios('setting', [['auki', 'Auki'], ['kiinni', 'Kiinni']], 'kiinni')}</div>
+      <div class="field"><label>Normaaliasento (palautus)</label>${posRadios('normal_pos', [['auki', 'Auki'], ['kiinni', 'Kiinni']], 'auki')}</div>
+      ${energy(k.energy)}</div>
+    <label class="check"><input type="checkbox" name="manual_valve" checked> 🖐 Operaattori ottaa venttiilistä todistuskuvan</label>`;
+  if (kind === 'automaatio') return `<div class="field"><label>Toimenpiteet</label><div class="seg multi">${Object.entries(NK().measures).map(([v, l]) => `<label><input type="checkbox" name="measures" data-multi="1" value="${v}"><span>${esc(l)}</span></label>`).join('')}</div></div>
+    <div class="grid cols-2"><div class="field"><label>Lukitaan asentoon (venttiili)</label>${posRadios('setting', [['', 'Ei asentoa'], ['auki', 'Auki'], ['kiinni', 'Kiinni']], '')}</div>${energy(k.energy)}</div>`;
+  return `<p class="muted small">Erotus: <b>${esc(k.target)}</b> · energia ${esc(k.energy)}. Operaattori kuittaa: ${esc(k.checks.join(', '))}.</p>`;
+}
+function bindKindPicker(form) {
+  const kinds = Object.entries(NK().kinds);
+  const pickKind = (kind) => {
+    $('#ptKind', form).value = kind;
+    $$('#ptKinds button', form).forEach((b) => b.classList.toggle('on', b.dataset.k === kind));
+    $('#ptFields', form).innerHTML = kindFieldsHtml(kind);
+  };
+  const pickGroup = (g, kind) => {
+    $$('#ptGroup button', form).forEach((b) => b.classList.toggle('on', b.dataset.g === g));
+    const list = kinds.filter(([, k]) => k.group === g);
+    $('#ptKinds', form).innerHTML = list.length > 1 ? list.map(([key, k]) => `<button type="button" class="btn" data-k="${key}">${esc(k.label)}</button>`).join('') : '';
+    $$('#ptKinds button', form).forEach((b) => (b.onclick = () => pickKind(b.dataset.k)));
+    pickKind(kind && NK().kinds[kind]?.group === g ? kind : list[0]?.[0] || '');
+  };
+  $$('#ptGroup button', form).forEach((b) => (b.onclick = () => pickGroup(b.dataset.g)));
+  const last = sessionStorage.getItem('ptLastKind');
+  pickGroup(NK().kinds[last]?.group || 'kaytto', last);
+}
 async function viewNet(id, _, soft) {
   const n = await api(`api/nets/${id}`);
   const canField = isCustomer();
@@ -719,17 +771,20 @@ async function viewNet(id, _, soft) {
       ${isManager() && n.status === 'ready' ? '<button class="btn danger big" id="relreq">📣 Lähetä purkupyyntö</button>' : ''}
       ${isManager() && n.status === 'release_requested' ? '<button class="btn" id="relcancel">Peru purkupyyntö</button>' : ''}
       ${isPlanner() && n.status !== 'template' ? '<button class="btn" id="tpl">Tallenna pohjaksi</button>' : ''}
-      <button class="btn" onclick="print()">Tulosta</button>
+      <a class="btn" href="#/nets/${n.id}/lomake">📄 Lomakenäkymä / tulosta</a>
       ${isPlanner() && ['draft', 'template'].includes(n.status) ? '<button class="btn danger" id="del">Poista</button>' : ''}
     </div>
     <div class="grid cols-21">
       <div>
         <h2>Erotuskohdat – lukitusjärjestys</h2>
+        ${total ? `<div class="tabs grp-filter" id="grpFilter">${[['', 'Kaikki'], ...NK().groups.map((g) => [g.key, g.label])]
+          .map(([k, l]) => { const c = k ? n.points.filter((p) => groupOf(p) === k).length : total; return k && !c ? '' : `<button type="button" data-grp="${k}" class="${(sessionStorage.getItem('netGrp') || '') === k ? 'on' : ''}">${esc(l)} <span class="muted">${c}</span></button>`; }).join('')}</div>` : ''}
         ${n.points.some((p) => p.manual_valve) ? `<p class="muted small">🖐 Käsiventtiileistä otetaan todistuskuva: ${n.photo_policy === 'required' ? '<b>pakollinen</b>' : '<b>vahva suositus</b>'} (pääkäyttäjän asetus).</p>` : ''}
-        <div class="points">${n.points.map((pt, i) => `<div class="point st-${pt.status}">
+        <div class="points" id="pointList">${n.points.map((pt, i) => `<div class="point st-${pt.status}" data-g="${groupOf(pt)}">
           <div class="no">${i + 1}</div>
           <div><div class="what">${esc(pt.point)}</div>
-            <div class="meta">${pt.eq_position ? `${esc(pt.eq_position)} ${esc(pt.eq_name)} · ` : ''}${esc(pt.energy_type)} · ${esc(pt.method)}${lockLabel(pt)}
+            <div class="meta">${kindTag(pt)} <b class="target">${esc(pointTarget(pt))}</b></div>
+            <div class="meta">${pt.eq_position ? `${esc(pt.eq_position)} ${esc(pt.eq_name)} · ` : ''}${esc(pt.energy_type)}${kindOf(pt) && !kindOf(pt).free ? '' : ` · ${esc(pt.method)}`}${lockLabel(pt)}
               ${pt.manual_valve ? tag('🖐 Käsiventtiili', 'info') : ''} ${pt.photo_skipped ? tag('Kuitattu ilman todistuskuvaa', 'danger') : ''}</div>
             <div class="meta">${tag(...POINT_STATUS[pt.status])}
               ${pt.isolated_at ? ` 🔒 ${esc(pt.isolated_by_name)} ${fmt(pt.isolated_at)}` : ''}${pt.verified_at ? ` · ✔ ${esc(pt.verified_by_name)} ${fmt(pt.verified_at)}` : ''}${pt.removed_at ? ` · 🔓 ${esc(pt.removed_by_name)} ${fmt(pt.removed_at)}` : ''}</div>
@@ -741,16 +796,17 @@ async function viewNet(id, _, soft) {
             <button class="btn small ghost" data-move="${pt.id}" data-dir="1" title="Siirrä alas" ${i === n.points.length - 1 ? 'disabled' : ''}>↓</button>
             <button class="btn small danger" data-del="${pt.id}" title="Poista kohta">✕</button>` : ''}</div>
         </div>`).join('') || '<p class="muted">Ei erotuskohtia. Lisää kohdat alla.</p>'}</div>
-        ${canEdit ? `<form class="panel" id="ptf" style="margin-top:1rem"><h3>Lisää erotuskohta</h3>
+        ${canEdit ? `<form class="panel" id="ptf" style="margin-top:1rem"><h3>Lisää lukituspiste</h3>
+          <div class="tabs" id="ptGroup">${NK().groups.map((g) => `<button type="button" data-g="${g.key}" title="${esc(g.hint)}">${esc(g.label)}</button>`).join('')}</div>
+          <div class="kind-btns" id="ptKinds"></div>
+          <input type="hidden" name="kind" id="ptKind">
+          <div id="ptFields"></div>
           <div class="grid cols-2">
-            <div class="field"><label>Laite / positio</label><select name="equipment_id" id="pteq"><option value="">–</option>${eqOptions(eqs, '', (e) => `data-energy="${esc(e.energy_sources)}"`)}</select><div class="hint" id="eqhint"></div></div>
-            <div class="field"><label>Erotuskohta (valinnainen)</label><input name="point" placeholder="esim. Moottorilähtö M1, kytkin Q1"></div>
-            <div class="field"><label>Energiamuoto</label><select name="energy_type">${ENERGY.map((x) => `<option>${x}</option>`).join('')}</select></div>
-            <div class="field"><label>Erotustapa</label><select name="method" id="ptmethod">${METHODS.map((x) => `<option>${x}</option>`).join('')}</select></div>
-            <div class="field"><label>Lukon numero (valinnainen)</label><input name="lock_no"></div>
-            <div class="field"><label>Huomio</label><input name="note"></div>
+            <div class="field"><label>Positio / konepaikka</label><select name="equipment_id" id="pteq"><option value="">–</option>${eqOptions(eqs, '', (e) => `data-energy="${esc(e.energy_sources)}"`)}</select><div class="hint" id="eqhint"></div></div>
+            <div class="field"><label>Erotuskohdan nimi (valinnainen)</label><input name="point" placeholder="esim. Moottorilähtö M1, kytkin Q1"></div>
+            <div class="field"><label>Lukon numero (valinnainen)</label><input name="lock_no" placeholder="Operaattori lukee yleensä tagista"></div>
+            <div class="field"><label>Lisätietoja</label><input name="note"></div>
           </div>
-          <label class="check"><input type="checkbox" name="manual_valve" id="ptmv"> 🖐 Käsiventtiili – operaattori ottaa kohteesta todistuskuvan</label>
           <button class="btn primary" style="margin-top:.6rem">+ Lisää kohta</button></form>` : ''}
       </div>
       <div>
@@ -793,13 +849,19 @@ async function viewNet(id, _, soft) {
   $$('[data-del]').forEach((b) => (b.onclick = async () => { if (await act(() => api(`api/nets/${id}/points/${b.dataset.del}`, { method: 'DELETE' }))) reload(); }));
   $$('[data-move]').forEach((b) => (b.onclick = async () => { if (await act(() => api(`api/nets/${id}/points/${b.dataset.move}/move`, { method: 'POST', body: { dir: Number(b.dataset.dir) } }))) reload(); }));
   $$('[data-mv]').forEach((c) => (c.onchange = async () => { if (await act(() => api(`api/nets/${id}/points/${c.dataset.mv}`, { method: 'PUT', body: { manual_valve: c.checked } }))) reload(); }));
-  // Venttiilin lukitus on yleensä käsiventtiili: ehdotetaan valintaa, insinööri voi poistaa sen
-  const syncMv = () => { if ($('#ptmv') && $('#ptmethod')) $('#ptmv').checked = /venttiil/i.test($('#ptmethod').value); };
-  $('#ptmethod')?.addEventListener('change', syncMv);
+  // Ryhmäsuodatin (Käyttö / Sähkö / Automaatio): järjestysnumerot säilyvät, muut kohdat piilotetaan
+  const applyGrp = () => { const g = sessionStorage.getItem('netGrp') || ''; $$('#pointList .point').forEach((el) => (el.hidden = !!g && el.dataset.g !== g)); };
+  $$('#grpFilter [data-grp]').forEach((b) => (b.onclick = () => { sessionStorage.setItem('netGrp', b.dataset.grp); $$('#grpFilter [data-grp]').forEach((x) => x.classList.toggle('on', x === b)); applyGrp(); }));
+  applyGrp();
+  if ($('#ptf')) bindKindPicker($('#ptf'));
   $('#send')?.addEventListener('click', async () => { if (confirm('Lähetetäänkö lukituslista kentälle? Operaattorit saavat ilmoituksen ja lista näkyy tabletilla.') && await act(() => api(`api/nets/${id}/send`, { method: 'POST' }), 'Lähetetty kentälle')) reload(); });
   $$('[data-unfile]').forEach((b) => (b.onclick = async (e) => { e.preventDefault(); if (await act(() => api(`api/nets/${id}/files/${b.dataset.unfile}`, { method: 'DELETE' }))) reload(); }));
   $('#pteq')?.addEventListener('change', (e) => { $('#eqhint').textContent = e.target.selectedOptions[0]?.dataset.energy ? 'Energialähteet: ' + e.target.selectedOptions[0].dataset.energy : ''; });
-  $('#ptf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api(`api/nets/${id}/points`, { method: 'POST', body: formData(e.target) }), 'Kohta lisätty')) { e.target.removeAttribute('data-dirty'); reload(); } });
+  $('#ptf')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!$('#ptKind').value) return toast('Valitse lukituspisteen tyyppi', 'danger');
+    if (await act(() => api(`api/nets/${id}/points`, { method: 'POST', body: formData(e.target) }), 'Kohta lisätty')) { e.target.removeAttribute('data-dirty'); sessionStorage.setItem('ptLastKind', $('#ptKind').value); reload(); }
+  });
   $('#ready')?.addEventListener('click', async () => { if (confirm('Merkitäänkö NET-tila valmiiksi? Kaikki kohdat on lukittu ja nollaenergia varmistettu.') && await act(() => api(`api/nets/${id}/ready`, { method: 'POST' }), 'NET-tila valmis')) reload(); });
   $('#relreq')?.addEventListener('click', async () => { const reason = prompt('Purkupyynnön syy (lähetetään push-ilmoituksena työntekijöille)'); if (reason && await act(() => api(`api/nets/${id}/release-request`, { method: 'POST', body: { reason } }), 'Purkupyyntö lähetetty')) reload(); });
   $('#relcancel')?.addEventListener('click', async () => { if (await act(() => api(`api/nets/${id}/release-cancel`, { method: 'POST' }))) reload(); });
@@ -812,6 +874,71 @@ async function viewNet(id, _, soft) {
     const up = await act(() => api('api/files', { method: 'POST', form: fd }));
     if (up) { for (const f of up) await api(`api/nets/${id}/files`, { method: 'POST', body: { file_id: f.id } }); toast('PI-kaavio liitetty', 'success'); reload(); }
   });
+}
+// ======================= NET-lomake paperilomakkeen näköisenä (näyttö + tulostus vaakatasossa) =======================
+// Sarakkeet kuten paperisessa NET-lomakkeessa. Merkit: ○ = suunniteltu, ✔ = tehty, ● = käsiventtiilin normaaliasento.
+const SHEET_COLS = [
+  ['Käyttö', 'Turvakytkin', [['0', 'turvakytkin'], ['Lukittu', 'turvakytkin']]],
+  ['Käyttö', 'Vahinkok. estokytkin', [['0', 'estokytkin'], ['Lukittu', 'estokytkin']]],
+  ['Käyttö', 'Käsiventtiili', [['Auki', 'kasiventtiili', (p) => p.setting === 'auki'], ['Lukittu', 'kasiventtiili'], ['Kiinni', 'kasiventtiili', (p) => p.setting === 'kiinni']]],
+  ['Käyttö', 'Käsiventtiili normaalisti', [['Auki', 'kasiventtiili', (p) => p.normal_pos === 'auki', 'info'], ['Kiinni', 'kasiventtiili', (p) => p.normal_pos === 'kiinni', 'info']]],
+  ['Sähkö', 'Pääkytkin', [['0 / Lukittu', 'paakytkin'], ['Palautettu', 'paakytkin', null, 'restore']]],
+  ['Sähkö', 'Katkaisija', [['Auki / Erotettu', 'katkaisija'], ['Palautettu', 'katkaisija', null, 'restore']]],
+  ['Sähkö', 'Sulakkeet / Erotin', [['Irti', 'sulakkeet'], ['Palautettu', 'sulakkeet', null, 'restore']]],
+  ['Sähkö', 'Johtimet / Kaapelit', [['Irti', 'johtimet'], ['Kytketty', 'johtimet', null, 'restore']]],
+  ['Automaatio', 'Automaattiventtiili tai muu laite', [
+    ['Liitin irrotettava', 'automaatio', (p) => p.measures.includes('liitin')], ['Mek. lukittu', 'automaatio', (p) => p.measures.includes('mek')],
+    ['Paine irtikytketty', 'automaatio', (p) => p.measures.includes('paine')], ['Pakko-ohjaus', 'automaatio', (p) => p.measures.includes('pakko')],
+    ['Auki', 'automaatio', (p) => p.setting === 'auki'], ['Kiinni', 'automaatio', (p) => p.setting === 'kiinni']]],
+];
+const shortName = (n) => (n ? n.trim().split(/\s+/).map((w, i) => (i ? w[0] + '.' : w)).join(' ') : '');
+const fmtShort = (iso) => (iso ? new Date(iso).toLocaleString('fi-FI', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+const signCell = (name, iso) => (iso ? `<span class="sign">${esc(shortName(name))}<br>${esc(fmtShort(iso))}</span>` : '');
+function sheetMark(p, [, kind, test, type]) {
+  if (p.kind !== kind || (test && !test(p))) return '';
+  if (type === 'info') return '<span class="mk info" title="Normaaliasento">●</span>';
+  if (type === 'restore') return p.status === 'removed' ? '<span class="mk ok" title="Palautettu">✔</span>' : '<span class="mk" title="Palautetaan purettaessa">○</span>';
+  return p.status === 'pending' ? '<span class="mk" title="Suunniteltu">○</span>' : '<span class="mk ok" title="Tehty">✔</span>';
+}
+async function viewNetSheet(id, _, soft) {
+  const n = await api(`api/nets/${id}`);
+  const groups = [];
+  for (const [g, , subs] of SHEET_COLS) { const last = groups[groups.length - 1]; if (last?.[0] === g) last[1] += subs.length; else groups.push([g, subs.length]); }
+  const extra = (p) => [kindOf(p) && !kindOf(p).free ? '' : `${p.energy_type}: ${p.method}`, p.note].filter(Boolean).join(' · ');
+  (soft ? keepScroll : main)(`<div class="noprint">${backBtn(`#/nets/${n.id}`)}</div>
+    <div class="topbar noprint"><h1>📄 NET-lomake ${esc(n.number || n.template_name || '')}</h1>
+      <div class="actions"><button class="btn primary" onclick="print()">🖨 Tulosta</button><a class="btn" href="#/nets/${n.id}">Avaa lukituslista</a></div></div>
+    <p class="muted small noprint">Paperilomakkeen näköinen yhteenveto. Rivit ovat lukitusjärjestyksessä. ○ = suunniteltu, ✔ = tehty, ● = käsiventtiilin normaaliasento. Kuittaukset syntyvät operaattorin kuittauksista. Tulostuu vaakasuuntaan.</p>
+    <div class="net-sheet">
+      <div class="sheet-head">
+        <div><div class="sheet-title">${LOGO}<span>NET-LOMAKE</span></div>
+          <div><b>Työkohde:</b> ${esc(n.title)}${n.eq_position ? ` · <span class="mono">${esc(n.eq_position)}</span> ${esc(n.eq_name || '')}` : ''}${n.plant_name ? ` · ${esc(n.plant_name)}` : ''}</div>
+          <div><b>Tunniste:</b> ${esc(n.number || n.template_name || '')} &nbsp; <b>Pvm:</b> ${fmtDate(n.sent_at || n.created_at)} &nbsp; <b>Tila:</b> ${esc(NET_STATUS[n.status][0])}</div></div>
+        <div class="sheet-box">
+          <div><b>Nollaenergiatilan saavuttamiseksi tarvittavat turvatoimet suoritettu</b></div>
+          <div>Pvm / klo: ${n.ready_at ? fmt(n.ready_at) : '______'} &nbsp; NET-tilan valmiiksi todennut: ${esc(n.ready_by_name || '______')}</div>
+          <div><b>Työkohde palautettu normaalitilaan</b></div>
+          <div>Pvm / klo: ${n.released_at ? fmt(n.released_at) : '______'} &nbsp; Kuittaaja: ${esc(n.released_by_name || '______')}</div>
+        </div>
+      </div>
+      <div class="sheet-scroll"><table class="sheet">
+        <thead>
+          <tr><th rowspan="3">Viite</th><th rowspan="3">Positio /<br>konepaikka</th><th rowspan="3">Position nimi</th><th rowspan="3">Lukon<br>numero</th>
+            ${groups.map(([g, c]) => `<th colspan="${c}" class="g">${esc(g)}</th>`).join('')}
+            <th rowspan="3">Lisätietoja</th><th rowspan="3">NET-toimet<br>valmiit<br>kuittaus</th><th rowspan="3">NET-toimet<br>testattu<br>kuittaus</th><th rowspan="3">Palautettu<br>normaali-<br>tilaan</th></tr>
+          <tr>${SHEET_COLS.map(([, h, subs]) => `<th colspan="${subs.length}">${esc(h)}</th>`).join('')}</tr>
+          <tr>${SHEET_COLS.flatMap(([, , subs]) => subs.map(([l]) => `<th class="sub">${esc(l)}</th>`)).join('')}</tr>
+        </thead>
+        <tbody>${n.points.map((p, i) => `<tr class="st-${p.status}">
+          <td class="c">${i + 1}</td><td class="mono">${esc(p.eq_position || '')}</td><td class="name">${esc(p.point)}</td>
+          <td class="mono c">${esc(p.lock_no || '')}${p.lock_source === 'nfc' ? ' 📶' : ''}</td>
+          ${SHEET_COLS.flatMap(([, , subs]) => subs.map((sub) => `<td class="c">${sheetMark(p, sub)}</td>`)).join('')}
+          <td class="small">${esc(extra(p))}${p.photo_skipped ? ' · ilman todistuskuvaa' : ''}</td>
+          <td class="c">${signCell(p.isolated_by_name, p.isolated_at)}</td><td class="c">${signCell(p.verified_by_name, p.verified_at)}</td><td class="c">${signCell(p.removed_by_name, p.removed_at)}</td>
+        </tr>`).join('') || `<tr><td colspan="99" class="muted">Ei lukituspisteitä.</td></tr>`}</tbody>
+      </table></div>
+      <div class="small muted sheet-foot">○ suunniteltu · ✔ tehty · ● käsiventtiilin normaaliasento · 📶 lukon numero luettu NFC-tagista · Tulostettu ${fmt(new Date().toISOString())}</div>
+    </div>`);
 }
 // ======================= Operaattorin kenttänäkymä (tabletti) =======================
 // Pienennetään kameran kuva ennen lähetystä (kenttäverkko voi olla hidas)
@@ -961,9 +1088,10 @@ async function viewFieldNet(id, _, soft) {
       return `<form class="fstep current" id="stepf" onsubmit="return false">
         <div class="fs-head"><span class="fs-no">${no}</span><div><div class="small muted">${rel ? 'Poista lukitus' : 'Lukitse'} · vaihe ${i + 1}/${total}</div>
           <div class="fs-what">${esc(p.point)}</div></div></div>
+        <div class="fs-target">${kindTag(p)} <b>${esc(rel ? p.restore || 'Poista lukitus' : pointTarget(p))}</b></div>
         <dl class="kv fs-kv">
           ${p.eq_position ? `<dt>Positio</dt><dd><span class="mono">${esc(p.eq_position)}</span> ${esc(p.eq_name)}</dd>` : ''}
-          <dt>Energia</dt><dd>${esc(p.energy_type)}</dd><dt>Erotustapa</dt><dd>${esc(p.method)}</dd>
+          <dt>Energia</dt><dd>${esc(p.energy_type)}</dd>${kindOf(p) && !kindOf(p).free ? '' : `<dt>Erotustapa</dt><dd>${esc(p.method)}</dd>`}
           ${p.lock_no && rel ? `<dt>Lukko</dt><dd><b>${esc(p.lock_no)}</b>${p.lock_source === 'nfc' ? ' 📶' : ''}</dd>` : ''}
           ${p.note ? `<dt>Huomio</dt><dd>${esc(p.note)}</dd>` : ''}
         </dl>
@@ -976,8 +1104,9 @@ async function viewFieldNet(id, _, soft) {
               ${p.lock_source === 'nfc' && p.lock_no ? '<div class="small ok-text">📶 Luettu NFC-tagista</div>' : ''}</div>
             <div class="field"><label>Huomio (valinnainen)</label><input name="note" value="${esc(p.note || '')}"></div>
           </div>
+          ${p.checks.length ? `<div class="fchecks" id="fchecks"><div class="small muted">Rastita tehdyt toimenpiteet</div>${p.checks.map((c) => `<label class="fcheck"><input type="checkbox" name="checks" data-multi="1" value="${esc(c)}"><span>${esc(c)}</span></label>`).join('')}</div>` : ''}
           ${photoBlock(p)}
-          <button type="button" class="btn big ok wide" id="doComplete" ${p.manual_valve && !p.photos.length && required ? 'disabled' : ''}>✔ Kuittaa valmiiksi</button>`}
+          <button type="button" class="btn big ok wide" id="doComplete" ${(p.manual_valve && !p.photos.length && required) || p.checks.length ? 'disabled' : ''}>✔ Kuittaa valmiiksi</button>`}
       </form>`;
     }
     if (isDone(p)) {
@@ -987,7 +1116,7 @@ async function viewFieldNet(id, _, soft) {
         ${p.photos.length ? `<div class="thumbs">${p.photos.map((f) => `<a href="api/files/${f.id}/raw" target="_blank" rel="noopener"><img src="api/files/${f.id}/raw" loading="lazy" alt=""></a>`).join('')}</div>` : ''}</div>
         ${!rel && n.status === 'isolating' && (steps.indexOf(p) + 1 === steps.length ? !cur : steps[steps.indexOf(p) + 1] === cur) ? `<button class="btn small ghost" data-undo="${p.id}">Peru</button>` : ''}</div>`;
     }
-    return `<div class="fstep todo"><span class="fs-no">${no}</span><div><div>${esc(p.point)}</div><div class="small muted">${esc(p.energy_type)} · ${esc(p.method)}${p.manual_valve ? ' · 🖐 kuva' : ''}</div></div></div>`;
+    return `<div class="fstep todo"><span class="fs-no">${no}</span><div><div>${esc(p.point)}</div><div class="small muted">${esc(groupLabel(groupOf(p)))} · ${esc(rel ? p.restore || p.method : pointTarget(p))}${p.manual_valve ? ' · 🖐 kuva' : ''}</div></div></div>`;
   };
   const allDone = !rel && total && doneCount === total && ['draft', 'isolating'].includes(n.status);
   (soft ? keepScroll : main)(`<div class="field-view">
@@ -1017,7 +1146,11 @@ async function viewFieldNet(id, _, soft) {
       const keep = formData($('#stepf'));
       $('#stepf').removeAttribute('data-dirty');
       await reload();
-      for (const [k, v] of Object.entries(keep)) { const el = $(`#stepf [name="${k}"]`); if (el && v) { el.value = v; $('#stepf').setAttribute('data-dirty', ''); } }
+      for (const [k, v] of Object.entries(keep)) {
+        if (k === 'checks') { $$('#stepf [name=checks]').forEach((c) => (c.checked = v.includes(c.value))); continue; }
+        const el = $(`#stepf [name="${k}"]`); if (el && v) { el.value = v; $('#stepf').setAttribute('data-dirty', ''); }
+      }
+      syncChecks();
     }
   });
   $$('[data-delphoto]').forEach((b) => (b.onclick = async () => {
@@ -1034,6 +1167,14 @@ async function viewFieldNet(id, _, soft) {
     const lk = await askLock({ title: `Lukitse: ${cur.point}`, pointId: cur.id, required: lockReq });
     if (lk) fillLock(lk);
   });
+  // Kuittaa valmiiksi aktivoituu, kun kaikki toimenpiteet on rastitettu (ja pakollinen kuva otettu)
+  function syncChecks() {
+    const b = $('#doComplete');
+    if (!b || !cur) return;
+    const all = $$('#stepf [name=checks]').every((c) => c.checked);
+    b.disabled = !all || (cur.manual_valve && !cur.photos.length && required);
+  }
+  $$('#stepf [name=checks]').forEach((c) => c.addEventListener('change', () => { $('#stepf').setAttribute('data-dirty', ''); syncChecks(); }));
   $('#doComplete')?.addEventListener('click', async () => {
     let body = formData($('#stepf'));
     if (cur.manual_valve && !cur.photos.length) {
