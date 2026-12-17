@@ -63,7 +63,8 @@ async function load() {
       <div class="m">${TYPES[p.type]}${(p.addons || []).map((a) => ' + ' + esc(a)).join('')} · ${esc(p.number)}${p.eq_position ? ' · ' + esc(p.eq_position) : ''}</div>
       <div class="t">${esc(p.title)}</div>
       <div class="m">${esc(p.plant_name || '')}${p.location ? ' · ' + esc(p.location) : ''}</div>
-      <div>👷 ${esc(p.workers || '–')}${p.contractor_name ? ` <span class="m">(${esc(p.contractor_name)})</span>` : ''}${p.status === 'approved' && p.worker_count ? ` <span class="m">· LMRA tänään ${p.lmra_today}/${p.worker_count}</span>` : ''}</div>
+      <div>👷 ${esc(p.workers || '–')}${p.contractor_name ? ` <span class="m">(${esc(p.contractor_name)})</span>` : ''}${p.status === 'approved' && p.worker_count ? ` <span class="m">· LMRA tänään ${p.lmra_today}/${p.worker_count}</span>` : ''}
+        ${p.status === 'approved' && p.lmra_required && p.lmra_today < p.worker_count ? ' <span class="tag violet">Odottaa LMRA:ta</span>' : ''}</div>
       <div>${p.status === 'waiting_net' ? '<span class="tag violet">Odottaa NET-tilaa</span>' : `⏱ ${t(p.valid_from)} – <b>${t(p.valid_to)}</b>`}
         ${p.expired ? ' <span class="tag solid danger">VANHENTUNUT</span>' : p.expiring ? ' <span class="tag warn">Vanhenee pian</span>' : ''}
         ${p.net_number ? ` <span class="tag ${NETS[p.net_status]?.[1] || 'muted'}">🔒 ${esc(p.net_number)}</span>` : ''}</div>

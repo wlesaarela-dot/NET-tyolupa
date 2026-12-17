@@ -13,4 +13,14 @@ function filledForm(addons = [], extra = {}) {
   return { v: 2, f: { ...f, ...extra } };
 }
 
-module.exports = { filledForm };
+/** LMRA, jonka pakolliset kohdat on täytetty. */
+function lmraForm(kind = 'general') {
+  const f = {};
+  for (const s of PF.LMRA[kind].sections) {
+    if (s.kind === 'choice' && s.required) for (const [k] of s.items) f[`${s.key}.${k}`] = s.quick || s.choices[0][0];
+    if (s.kind === 'fields' && s.required) for (const [k] of s.items) f[`${s.key}.${k}`] = 'x';
+  }
+  return f;
+}
+
+module.exports = { filledForm, lmraForm };

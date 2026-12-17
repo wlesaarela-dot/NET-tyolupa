@@ -533,6 +533,7 @@ function pushPrompt() {
 function permitStatusTag(p) {
   const [l, c] = PERMIT_STATUS[p.status] || [p.status, 'muted'];
   let extra = '';
+  if (p.status === 'approved' && p.active === false) return tag('Myönnetty, odottaa LMRA:ta', 'violet');
   if (p.status === 'approved' && p.valid_to && new Date(p.valid_to) < new Date()) extra = ' ' + tag('Vanhentunut', 'solid danger');
   else if (p.status === 'approved' && p.valid_to && new Date(p.valid_to) - new Date() < (ME.org.settings?.expiryWarnMinutes || 120) * 60000) extra = ' ' + tag('Vanhenee pian', 'warn');
   return tag(l, c) + extra;
@@ -688,7 +689,7 @@ function lmraPrompt(p) {
   if (p.status !== 'approved' || !isPermitWorker(p)) return '';
   const me = myAckRow(p);
   if (me?.lmra_today?.length && me.ack) return `<div class="alert ok">✔ Olet tehnyt LMRA:n tänään (${fmtTime(me.lmra_today[0].at)}) ja kuitannut luvan. Hyvää ja turvallista työtä.</div>`;
-  return `<div class="alert info lmra-cta"><div><b>Pysähdy ennen työn aloitusta.</b> Tee oma viime hetken vaaranarviointi (LMRA)${me?.ack ? '' : ' ja kuittaa lupa'}. Onko jokin muuttunut? Ketä muita on lähellä tai yläpuolella?</div>
+  return `<div class="alert info lmra-cta"><div>${p.lmra_required ? '<b>Työlupa aktivoituu sinulle vasta, kun olet tehnyt LMRA:n.</b> ' : ''}<b>Pysähdy ennen työn aloitusta.</b> Tee oma viime hetken vaaranarviointi (LMRA)${me?.ack ? '' : ' ja kuittaa lupa'}. Onko jokin muuttunut? Ketä muita on lähellä tai yläpuolella?</div>
     <a class="btn primary big" href="#/permits/${p.id}/lmra">Tee LMRA${me?.ack ? '' : ' ja kuittaa'}</a></div>`;
 }
 
@@ -702,6 +703,8 @@ function permitAckPanel(p) {
   const elec = permitHasElectrical(p);
   return `<div class="panel noprint"><div class="fhead"><h3>Kuittaukset ja LMRA</h3>
       ${p.status === 'approved' && canGroupAckUi(p) ? '<button class="btn small" id="groupAck">Kuittaa koko ryhmän puolesta</button>' : ''}</div>
+    ${p.status === 'approved' && p.lmra_required ? (p.active ? '<div class="alert ok">✔ Lupa on aktiivinen: kaikki tekijät ovat kuitanneet luvan ja tehneet LMRA:n tänään.</div>'
+      : `<div class="alert info">Lupa aktivoituu, kun jokainen tekijä on kuitannut luvan ja tehnyt LMRA:n tänään. Odottaa: ${esc(p.lmra_waiting.join(', '))}.</div>`) : ''}
     <p class="hint">Työntekijä kuittaa oman osuutensa ja vastaa vain itsestään. Työnjohtajan ryhmäkuittaus kattaa kaikki tekijät. LMRA tehdään joka päivä ennen työn aloitusta.</p>
     ${rows.length ? `<table class="ftable"><thead><tr><th>Tekijä</th><th>Lupa kuitattu</th><th>LMRA tänään</th></tr></thead><tbody>
       ${rows.map((w) => `<tr><td>${esc(w.name)}${elec && !w.electrical_pro ? ` ${tag('ei sähköalan ammattilainen', 'muted')}` : ''}</td>
@@ -824,7 +827,7 @@ async function viewPermit(id, _, soft) {
     ${p.blockers.length ? `<div class="alert ${p.status === 'waiting_net' ? 'warn' : 'info'}"><b>${p.status === 'waiting_net' ? 'Työlupa odottaa NET-tilaa.' : 'Ennen myöntämistä:'}</b><ul>${p.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
     <div class="actions" style="margin-bottom:1rem">
       ${isManager() && ['draft', 'waiting_net'].includes(p.status) ? `<button class="btn ok big" id="approve" ${p.blockers.length ? 'disabled' : ''}>✔ Myönnä työlupa</button>` : ''}
-      ${p.status === 'approved' ? '<button class="btn primary big" id="complete">✔ Kuittaa työ valmiiksi</button>' : ''}
+      ${p.status === 'approved' && !(role() === 'worker' && p.lmra_required && !(myAckRow(p)?.lmra_last)) ? '<button class="btn primary big" id="complete">✔ Kuittaa työ valmiiksi</button>' : ''}
       ${isManager() && p.status === 'approved' ? '<button class="btn" id="extend">Jatka voimassaoloa</button>' : ''}
       ${editable ? `<a class="btn" href="#/permits/${id}/edit">Muokkaa</a>` : ''}
       ${isManager() && p.status !== 'template' ? '<button class="btn" id="tpl">Tallenna pohjaksi</button>' : ''}
@@ -1963,6 +1966,10 @@ async function viewSettings() {
         ${isContractorAdmin() ? '<form id="lf" class="actions" style="margin-top:.6rem"><input name="code" placeholder="Tilaajan liittymiskoodi" required style="max-width:240px"><button class="btn primary">Liity tilaajaan</button></form>' : ''}
       </div>
       ${isAdmin() ? `<form class="panel" id="sf"><h3>Toimintasäännöt</h3>
+        <div class="field"><label>LMRA ennen työn aloitusta</label>
+          <select name="lmraPolicy" style="max-width:520px">
+            <option value="required" ${sel('required', s.lmraPolicy)}>Pakollinen – lupa aktivoituu vasta, kun jokainen tekijä on tehnyt LMRA:n</option>
+            <option value="recommended" ${sel('recommended', s.lmraPolicy)}>Suositus – LMRA:ta pyydetään, mutta lupa on voimassa ilman sitä</option></select></div>
         <label class="check"><input type="checkbox" name="requireSignature" ${s.requireSignature ? 'checked' : ''}> Vaadi piirretty allekirjoitus kuittauksiin ja LMRA:han (muuten kuittaus omalla nimellä riittää)</label>
         <label class="check"><input type="checkbox" name="requireSitePermit" ${s.requireSitePermit ? 'checked' : ''}> Työmaalupa vaaditaan: työlupaa ei voi myöntää urakoitsijan henkilölle ilman voimassa olevaa työmaalupaa</label>
         <label class="check"><input type="checkbox" name="hourWarnings" ${s.hourWarnings ? 'checked' : ''}> Varoita tuntikirjauksista, joille ei ole voimassa olevaa työlupaa</label>

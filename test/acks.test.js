@@ -9,7 +9,7 @@ const path = require('path');
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tyolupa-acks-'));
 const app = require('../server/index.js');
 const PF = require('../server/permit-forms');
-const { filledForm } = require('./form-helpers');
+const { filledForm, lmraForm } = require('./form-helpers');
 
 const server = app.listen(0);
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -25,15 +25,6 @@ function client() {
   };
 }
 const iso = (h) => new Date(Date.now() + h * 3600000).toISOString();
-/** LMRA, jonka pakolliset kohdat on täytetty. */
-function lmraForm(kind) {
-  const f = {};
-  for (const s of PF.LMRA[kind].sections) {
-    if (s.kind === 'choice' && s.required) for (const [k] of s.items) f[`${s.key}.${k}`] = s.quick || s.choices[0][0];
-    if (s.kind === 'fields' && s.required) for (const [k] of s.items) f[`${s.key}.${k}`] = 'x';
-  }
-  return f;
-}
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
 test('LMRA ja kuittaukset: oma osuus, ryhmäkuittaus, sähkötyö ja allekirjoitusasetus', async () => {
@@ -48,7 +39,12 @@ test('LMRA ja kuittaukset: oma osuus, ryhmäkuittaus, sähkötyö ja allekirjoit
 
   // Ennen myöntämistä ei kuitata eikä tehdä LMRA:ta
   assert.equal((await w1('POST', `/api/permits/${p.id}/lmra`, { kind: 'general', form: lmraForm('general') })).status, 400);
-  assert.equal((await admin('POST', `/api/permits/${p.id}/approve`)).body.status, 'approved');
+  let ap = (await admin('POST', `/api/permits/${p.id}/approve`)).body;
+  assert.equal(ap.status, 'approved');
+  // LMRA on oletuksena pakollinen: lupa ei ole aktiivinen ennen kuin jokainen tekijä on tehnyt sen
+  assert.equal(ap.lmra_required, true);
+  assert.equal(ap.active, false);
+  assert.deepEqual(ap.lmra_waiting.sort(), ['Eero Sähkö', 'Olli Operaattori']);
 
   // Keskeneräinen LMRA hylätään ja puutteet kerrotaan
   let r = await w1('POST', `/api/permits/${p.id}/lmra`, { kind: 'general', form: {} });
@@ -62,6 +58,10 @@ test('LMRA ja kuittaukset: oma osuus, ryhmäkuittaus, sähkötyö ja allekirjoit
   assert.equal(me1.ack.scope, 'self');
   assert.equal(me1.lmra_today.length, 1);
   assert.equal(r.body.acked, false); // toinen tekijä puuttuu
+  assert.equal(r.body.active, false);
+  assert.deepEqual(r.body.lmra_waiting, ['Olli Operaattori']);
+  // Listassa sama tila
+  assert.equal((await admin('GET', '/api/permits')).body.find((x) => x.id === p.id).active, false);
 
   // Sähkötyön LMRA vain sähköalan ammattilaiselle
   assert.equal((await w1('POST', `/api/permits/${p.id}/lmra`, { kind: 'electrical', form: lmraForm('electrical') })).status, 403);
@@ -92,6 +92,12 @@ test('LMRA ja kuittaukset: oma osuus, ryhmäkuittaus, sähkötyö ja allekirjoit
   const me2 = r.body.ack_workers.find((w) => w.id === u2.id);
   assert.equal(me2.ack.scope, 'self');
   assert.equal(me2.ack.signed, true);
+  assert.equal(r.body.active, true); // kaikki tekijät ovat tehneet LMRA:n: lupa aktivoituu
+
+  // Asetus "suositus": lupa on aktiivinen ilman LMRA:ta
+  await admin('PUT', '/api/org', { settings: { lmraPolicy: 'recommended', requireSignature: false } });
+  const p2 = (await admin('POST', '/api/permits', { type: 'general', title: 'Toinen', valid_from: iso(-1), valid_to: iso(8), workers: [u2.id], checklist: filledForm() })).body;
+  assert.equal((await admin('POST', `/api/permits/${p2.id}/approve`)).body.active, true);
 
   // LMRA:n sisältö on luettavissa jälkikäteen
   const lid = r.body.lmras.at(-1).id;

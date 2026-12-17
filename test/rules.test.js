@@ -22,7 +22,7 @@ function client() {
   };
 }
 const iso = (h) => new Date(Date.now() + h * 3600000).toISOString();
-const { filledForm } = require('./form-helpers');
+const { filledForm, lmraForm } = require('./form-helpers');
 
 test('koko työlupa- ja NET-prosessi säännöt mukaan lukien', async () => {
   const cust = client(), cont = client(), worker = client(), op = client();
@@ -111,7 +111,14 @@ test('koko työlupa- ja NET-prosessi säännöt mukaan lukien', async () => {
   const notes = (await worker('GET', '/api/notifications')).body;
   assert.ok(notes.some((x) => x.title.includes('purkaa') && x.level === 'danger'));
 
-  // Tunnit: luvan aikana ei varoitusta, ennen lupaa varoitus
+  // Työntekijä ei voi kuitata työtä ennen LMRA:ta, ja tunnit ennen LMRA:ta saavat varoituksen
+  assert.equal((await worker('POST', `/api/permits/${permit.id}/complete`)).status, 400);
+  r = await worker('POST', '/api/hours', { customer_id: me.org.id, work_number: 'WO-1', start_at: new Date().toISOString(), end_at: iso(0.5) });
+  assert.match(r.body.warning, /LMRA/);
+  r = await worker('POST', `/api/permits/${permit.id}/lmra`, { kind: 'general', form: lmraForm(), ack: true });
+  assert.equal(r.body.active, true);
+
+  // Tunnit: luvan aikana LMRA:n jälkeen ei varoitusta, ennen lupaa varoitus
   r = await worker('POST', '/api/hours', { customer_id: me.org.id, work_number: 'WO-1', start_at: new Date().toISOString(), end_at: iso(0.5) });
   assert.equal(r.body.warning, null);
   r = await worker('POST', '/api/hours', { customer_id: me.org.id, work_number: 'WO-1', start_at: iso(-30), end_at: iso(-28) });
@@ -119,7 +126,7 @@ test('koko työlupa- ja NET-prosessi säännöt mukaan lukien', async () => {
   r = await worker('POST', '/api/hours', { customer_id: me.org.id, work_number: 'WO-999', start_at: iso(0), end_at: iso(1) });
   assert.match(r.body.warning, /ei löydy/);
   const sum = (await cust('GET', '/api/hours/summary')).body;
-  assert.equal(sum.find((s) => s.work_number === 'WO-1').warnings, 1);
+  assert.equal(sum.find((s) => s.work_number === 'WO-1').warnings, 2);
 
   // Työ kuitataan valmiiksi → NET voidaan purkaa
   assert.equal((await worker('POST', `/api/permits/${permit.id}/complete`)).body.status, 'completed');

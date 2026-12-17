@@ -1164,7 +1164,18 @@ function permitAckState(p) {
       lmra_last: mine.at(-1)?.at || null,
     };
   });
-  return { acks, lmras, ack_workers: workers, acked: workers.length > 0 && workers.every((w) => w.ack) };
+  // Lupa aktivoituu, kun jokainen tekijä on kuitattu ja tehnyt tämän päivän LMRA:n (asetus lmraPolicy).
+  // Myöhemmin lisätty tekijä palauttaa luvan odottamaan, kunnes hänenkin LMRA:nsa on tehty.
+  const lmraRequired = S.orgSettings(p.org_id).lmraPolicy === 'required';
+  const ready = (w) => !!w.ack && w.lmra_today.some((l) => l.kind === 'general');
+  const waiting = workers.filter((w) => !ready(w)).map((w) => w.name);
+  return {
+    acks, lmras, ack_workers: workers.map((w) => ({ ...w, ready: ready(w) })),
+    acked: workers.length > 0 && workers.every((w) => w.ack),
+    lmra_required: lmraRequired,
+    lmra_waiting: waiting,
+    active: p.status === 'approved' && (!lmraRequired || (workers.length > 0 && !waiting.length)),
+  };
 }
 function checkSignature(orgId, signature) {
   if (signature && !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(signature)) fail('Virheellinen allekirjoitus');
@@ -1210,7 +1221,7 @@ api.get('/permits', wrap((req, res) => {
       FROM permits p LEFT JOIN plants pl ON pl.id=p.plant_id LEFT JOIN orgs o ON o.id=p.contractor_id LEFT JOIN net_forms n ON n.id=p.net_id
       LEFT JOIN departments d ON d.id=p.department_id
       WHERE ${where.join(' AND ')} ORDER BY CASE p.status WHEN 'approved' THEN 0 WHEN 'waiting_net' THEN 1 WHEN 'draft' THEN 2 ELSE 3 END, p.valid_to LIMIT 500`, ...p);
-  res.json(rows.map((r) => ({ ...r, addons: PF.addonsOf(r.checklist), checklist: undefined })));
+  res.json(rows.map((r) => ({ ...r, addons: PF.addonsOf(r.checklist), active: r.status === 'approved' ? permitAckState(r).active : undefined, checklist: undefined })));
 }));
 const PERMIT_FIELDS = ['plant_id', 'equipment_id', 'department_id', 'contractor_id', 'type', 'work_number', 'title', 'description', 'location', 'valid_from', 'valid_to', 'requires_net', 'net_id', 'checklist', 'template_name'];
 function cleanPermitInput(user, b) {
@@ -1346,6 +1357,8 @@ api.post('/permits/:id/approve', need(isManager), wrap((req, res) => {
 // Työ kuitataan valmiiksi (työntekijä, urakoitsija tai tilaaja)
 api.post('/permits/:id/complete', wrap((req, res) => {
   const p = loadPermit(req);
+  if (req.user.role === 'worker' && S.orgSettings(p.org_id).lmraPolicy === 'required'
+    && !q.get(`SELECT 1 FROM permit_lmras WHERE permit_id=? AND user_id=? AND kind='general'`, p.id, req.user.id)) fail('Tee LMRA ennen kuin kuittaat työn');
   if (p.status !== 'approved') fail('Vain myönnetyn työluvan voi kuitata valmiiksi');
   q.run(`UPDATE permits SET status='completed', completed_by=?, completed_at=? WHERE id=?`, req.user.id, nowIso(), p.id);
   notify([p.created_by, p.approved_by, ...orgUsers(p.org_id, ['supervisor'])].filter((x) => x !== req.user.id),
@@ -1553,11 +1566,11 @@ function boardData(org) {
       pl.name plant_name, o.name contractor_name, n.number net_number, n.status net_status, e.position eq_position,
       (SELECT GROUP_CONCAT(u.name, ', ') FROM permit_workers w JOIN users u ON u.id=w.user_id WHERE w.permit_id=p.id) workers,
       (SELECT COUNT(*) FROM permit_workers w WHERE w.permit_id=p.id) worker_count,
-      (SELECT COUNT(DISTINCT l.user_id) FROM permit_lmras l JOIN permit_workers w ON w.permit_id=l.permit_id AND w.user_id=l.user_id WHERE l.permit_id=p.id AND substr(l.at,1,10)=?) lmra_today
+      (SELECT COUNT(DISTINCT l.user_id) FROM permit_lmras l JOIN permit_workers w ON w.permit_id=l.permit_id AND w.user_id=l.user_id WHERE l.permit_id=p.id AND l.kind='general' AND substr(l.at,1,10)=?) lmra_today
       FROM permits p LEFT JOIN plants pl ON pl.id=p.plant_id LEFT JOIN orgs o ON o.id=p.contractor_id
       LEFT JOIN net_forms n ON n.id=p.net_id LEFT JOIN equipment e ON e.id=p.equipment_id
       WHERE p.org_id=? AND p.status IN ('approved','waiting_net') ORDER BY p.status, p.valid_to`, now.slice(0, 10), org.id)
-    .map((p) => ({ ...p, checklist: undefined, addons: PF.addonsOf(p.checklist).map((a) => PF.ADDONS[a].icon + ' ' + PF.ADDONS[a].label), expired: p.status === 'approved' && p.valid_to < now, expiring: p.status === 'approved' && p.valid_to >= now && p.valid_to <= soon }));
+    .map((p) => ({ ...p, lmra_required: s.lmraPolicy === 'required', checklist: undefined, addons: PF.addonsOf(p.checklist).map((a) => PF.ADDONS[a].icon + ' ' + PF.ADDONS[a].label), expired: p.status === 'approved' && p.valid_to < now, expiring: p.status === 'approved' && p.valid_to >= now && p.valid_to <= soon }));
   const nets = q.all(`SELECT n.id,n.number,n.title,n.status,pl.name plant_name,
       (SELECT COUNT(*) FROM net_points WHERE net_id=n.id) total,
       (SELECT COUNT(*) FROM net_points WHERE net_id=n.id AND status IN ('isolated','verified')) locked

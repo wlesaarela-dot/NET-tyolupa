@@ -91,12 +91,13 @@ function nextNumber(table, orgId, prefix) {
 // netPhotoPolicy: käsiventtiilin todistuskuva 'required' (pakollinen) tai 'recommended' (vahva suositus)
 // lockNoPolicy: lukon numero 'required' (pakollinen kuitattaessa) tai 'optional'
 // netSendLeadMinutes: aikataulutettu NET-lista siirtyy operaattorien tabletille näin monta minuuttia ennen lukituksen alkua
-const DEFAULT_SETTINGS = { requireSignature: false, requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required', lockNoPolicy: 'required', netSendLeadMinutes: 60 };
+const DEFAULT_SETTINGS = { lmraPolicy: 'required', requireSignature: false, requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required', lockNoPolicy: 'required', netSendLeadMinutes: 60 };
 function orgSettings(orgId) {
   const row = q.get(`SELECT settings FROM orgs WHERE id=?`, orgId);
   const s = { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.settings || '{}') : {}) };
   if (!['required', 'recommended'].includes(s.netPhotoPolicy)) s.netPhotoPolicy = DEFAULT_SETTINGS.netPhotoPolicy;
   if (!['required', 'optional'].includes(s.lockNoPolicy)) s.lockNoPolicy = DEFAULT_SETTINGS.lockNoPolicy;
+  if (!['required', 'recommended'].includes(s.lmraPolicy)) s.lmraPolicy = DEFAULT_SETTINGS.lmraPolicy;
   s.netSendLeadMinutes = Number(s.netSendLeadMinutes);
   if (!Number.isFinite(s.netSendLeadMinutes) || s.netSendLeadMinutes < 0) s.netSendLeadMinutes = DEFAULT_SETTINGS.netSendLeadMinutes;
   s.netSendLeadMinutes = Math.min(Math.round(s.netSendLeadMinutes), 24 * 60);
@@ -158,13 +159,20 @@ function hourWarning(entry) {
   const permits = q.all(`SELECT p.* FROM permits p JOIN permit_workers w ON w.permit_id=p.id
       WHERE p.org_id=? AND w.user_id=? AND p.status IN ('approved','completed') AND p.work_number=?`,
   entry.customer_id, entry.worker_id, entry.work_number);
-  const covered = permits.some((p) => {
+  const covering = permits.filter((p) => {
     const start = p.approved_at && p.approved_at > p.valid_from ? p.approved_at : p.valid_from;
     let end = p.valid_to;
     if (p.completed_at && p.completed_at < end) end = p.completed_at;
     return start <= entry.start_at && end >= entry.end_at;
   });
-  if (covered) return null;
+  if (covering.length) {
+    // LMRA pakollinen: työ ei saa alkaa ennen työntekijän omaa LMRA:ta samana päivänä
+    if (orgSettings(entry.customer_id).lmraPolicy !== 'required') return null;
+    const day = String(entry.start_at).slice(0, 10);
+    const ok = covering.some((p) => q.get(`SELECT 1 FROM permit_lmras WHERE permit_id=? AND user_id=? AND kind='general' AND substr(at,1,10)=? AND at<=?`,
+      p.id, entry.worker_id, day, entry.start_at));
+    return ok ? null : 'Työ aloitettu ennen työntekijän LMRA:ta';
+  }
   return permits.length
     ? 'Tunteja merkitty ajalle, jolloin työlupa ei ollut voimassa'
     : 'Työnumerolle ei löydy työntekijän työlupaa';
