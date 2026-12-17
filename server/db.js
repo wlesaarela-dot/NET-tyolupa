@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires_at TEXT NOT NULL
 );
+-- Osastot / tuotantolinjat (tilannekuvan ja listojen rajaus)
+CREATE TABLE IF NOT EXISTS departments (
+  id INTEGER PRIMARY KEY,
+  org_id INTEGER NOT NULL REFERENCES orgs(id),
+  name TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS plants (
   id INTEGER PRIMARY KEY,
   org_id INTEGER NOT NULL REFERENCES orgs(id),
@@ -228,6 +234,11 @@ addColumn('net_forms', 'sent_by', 'INTEGER REFERENCES users(id)');
 addColumn('net_forms', 'sent_at', 'TEXT');
 addColumn('net_points', 'manual_valve', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('net_points', 'photo_skipped', 'INTEGER NOT NULL DEFAULT 0');
+// Osastot: laitteelle (periytyy alalaitteille), työluvalle ja NET-listalle; käyttäjän näkymäasetukset
+addColumn('equipment', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');
+addColumn('permits', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');
+addColumn('net_forms', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');
+addColumn('users', 'prefs', "TEXT NOT NULL DEFAULT '{}'");
 // Uusi rooli 'engineer' (tuotannon insinööri): SQLite ei osaa muuttaa CHECK-ehtoa, joten
 // users-taulu rakennetaan uudelleen (SQLiten ohjeen mukainen 12 askeleen menettely).
 {
