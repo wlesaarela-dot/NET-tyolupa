@@ -258,3 +258,16 @@ details.panel[open] > summary { margin-bottom: .5rem; }
 @media (max-width: 620px) { .fcards { grid-template-columns: 1fr; } }
 /* Osastorajaus */
 .dept-scope { margin: .2rem 0 .8rem; padding: .4rem .7rem; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+/* NFC: lukon tunnistus ja lukkorekisteri */
+.modal-back { position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / .6); display: flex; align-items: center; justify-content: center; padding: 1rem; }
+.modal { background: var(--panel); border: 1px solid var(--border); border-radius: 3px; padding: 1.2rem; width: min(480px, 100%); max-height: 90vh; overflow: auto; }
+.modal h2 { margin-top: 0; }
+.modal input { font-size: 1.1rem; padding: .7rem .8rem; }
+.nfc-wait { display: flex; gap: 1rem; align-items: center; padding: 1rem; margin-bottom: 1rem; border: 2px dashed var(--accent); border-radius: 3px; }
+.nfc-wait .nfc-icon { font-size: 2.4rem; animation: nfcpulse 1.4s ease-in-out infinite; }
+.nfc-wait.ok { border-color: var(--ok); border-style: solid; } .nfc-wait.ok .nfc-icon { animation: none; }
+@keyframes nfcpulse { 50% { transform: scale(1.18); opacity: .55; } }
+.lock-row { display: grid; grid-template-columns: 5rem 10.5rem minmax(0, 1fr) minmax(0, 14rem) auto; gap: .6rem; align-items: center; padding: .45rem 0; border-bottom: 1px solid var(--border); }
+.lock-row[hidden] { display: none; }
+.lock-row .tag { white-space: normal; }
+@media (max-width: 720px) { .lock-row { grid-template-columns: 1fr auto; } .lock-row > .mono, .lock-row > .small { grid-column: 1 / -1; } }

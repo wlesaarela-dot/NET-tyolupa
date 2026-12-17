@@ -66,6 +66,9 @@ POINTS.forEach(([equipment, point, energy, method, manual], i) => {
     net, i + 1, equipment, point, energy, method, manual, done ? `L-${100 + i + 1}` : null, done ? 'verified' : 'pending',
     done ? op : null, done ? iso(-1) : null, done ? op : null, done ? iso(-1) : null, done && manual ? 1 : 0);
 });
+// Lukkorekisteri: lukkojen avainten NFC-tagit L-101…L-110 (esimerkkitunnisteet)
+for (let i = 1; i <= 10; i++)
+  q.run(`INSERT INTO lock_tags (org_id,uid,lock_no,note,created_by) VALUES (?,?,?,?,?)`, cust, `04:5e:10:${String(i).padStart(2, '0')}:a1:7c:80`, `L-${100 + i}`, i <= 5 ? 'Sähkö, punainen' : 'Prosessi, sininen', op);
 // Insinöörin luonnos, ei vielä lähetetty kentälle
 const draft = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number,title,status,created_by) VALUES (?,?,?,?,?,?,?)`,
   cust, plant, t01, `NET-${year}-0003`, 'Lauhdesäiliön tarkastus', 'draft', ins).lastInsertRowid;

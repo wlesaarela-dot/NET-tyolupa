@@ -328,6 +328,58 @@ api.get('/workers', need(isCustomer), (req, res) => {
   }));
 });
 
+// ---------- Lukkorekisteri ja NFC-tagit ----------
+// Tagin UID normalisoidaan muotoon 04:a2:1b:... (Web NFC antaa sen jo näin, käsin syötetty voi olla ilman erottimia)
+const normUid = (v) => {
+  const raw = String(v || '').trim().toLowerCase();
+  const hex = raw.replace(/[^0-9a-f]/g, '');
+  return hex.length >= 8 && hex.length % 2 === 0 && /^[0-9a-f:\-\s]+$/.test(raw) ? hex.match(/../g).join(':') : raw;
+};
+const normLockNo = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
+/** Kohta, jossa lukko on parhaillaan kiinni (lukittu tai varmistettu, ei pohja) */
+function lockInUse(orgId, lockNo, exceptPointId = 0) {
+  if (!lockNo) return null;
+  return q.get(`SELECT np.id, np.point, np.seq, np.lock_no, n.id net_id, n.number, n.title FROM net_points np JOIN net_forms n ON n.id=np.net_id
+    WHERE n.org_id=? AND n.status!='template' AND np.status IN ('isolated','verified') AND np.id!=? AND np.lock_no=? COLLATE NOCASE LIMIT 1`,
+  orgId, exceptPointId, lockNo);
+}
+const inUseText = (lockNo, u) => `Lukko ${u.lock_no || lockNo} on jo käytössä: ${u.number || 'NET'} ${u.title}, kohta ${u.point}. Valitse toinen lukko.`;
+/**
+ * Päättelee lukon numeron: rekisteröity tagi → rekisterin numero; muuten tagiin kirjoitettu tai käsin annettu numero.
+ * Palauttaa { lock_no, lock_uid, registered }.
+ */
+function resolveLock(orgId, { lock_no, lock_uid }) {
+  const uid = lock_uid ? normUid(lock_uid) : null;
+  const reg = uid ? q.get(`SELECT * FROM lock_tags WHERE org_id=? AND uid=?`, orgId, uid) : null;
+  return { lock_no: reg ? reg.lock_no : normLockNo(lock_no) || null, lock_uid: uid, registered: !!reg };
+}
+api.get('/locks', need(isCustomer), (req, res) => {
+  res.json(q.all(`SELECT l.*, u.name created_by_name FROM lock_tags l LEFT JOIN users u ON u.id=l.created_by WHERE l.org_id=? ORDER BY l.lock_no`, req.user.org_id)
+    .map((l) => ({ ...l, in_use: lockInUse(req.user.org_id, l.lock_no) })));
+});
+// Tablettia varten: mikä lukko tagi on ja onko se jo käytössä
+api.get('/locks/resolve', need(isCustomer), (req, res) => {
+  const r = resolveLock(req.user.org_id, { lock_no: req.query.lock_no, lock_uid: req.query.uid });
+  res.json({ ...r, in_use: lockInUse(req.user.org_id, r.lock_no, Number(req.query.point_id) || 0) });
+});
+api.post('/locks', need(isManager), wrap((req, res) => {
+  const uid = normUid(req.body.uid), lockNo = normLockNo(req.body.lock_no);
+  if (!uid || !lockNo) fail('Tagin tunniste ja lukon numero vaaditaan');
+  const dupUid = q.get(`SELECT lock_no FROM lock_tags WHERE org_id=? AND uid=?`, req.user.org_id, uid);
+  if (dupUid) fail(`Tagi on jo rekisteröity lukolle ${dupUid.lock_no}`);
+  if (q.get(`SELECT id FROM lock_tags WHERE org_id=? AND lock_no=?`, req.user.org_id, lockNo)) fail(`Lukolle ${lockNo} on jo rekisteröity tagi. Poista vanha ensin.`);
+  const r = q.run(`INSERT INTO lock_tags (org_id,uid,lock_no,note,created_by) VALUES (?,?,?,?,?)`, req.user.org_id, uid, lockNo, req.body.note || null, req.user.id);
+  audit(req.user, 'lock_tag', r.lastInsertRowid, 'create', { uid, lock_no: lockNo });
+  res.json(q.get(`SELECT * FROM lock_tags WHERE id=?`, r.lastInsertRowid));
+}));
+api.delete('/locks/:id', need(isManager), wrap((req, res) => {
+  const l = q.get(`SELECT * FROM lock_tags WHERE id=? AND org_id=?`, req.params.id, req.user.org_id);
+  if (!l) fail('Lukkoa ei löytynyt', 404);
+  q.run(`DELETE FROM lock_tags WHERE id=?`, l.id);
+  audit(req.user, 'lock_tag', l.id, 'delete', { uid: l.uid, lock_no: l.lock_no });
+  res.json({ ok: true });
+}));
+
 // ---------- Osastot ----------
 api.get('/departments', (req, res) => {
   const ids = linkedCustomerIds(req.user);
@@ -577,6 +629,7 @@ function netDetails(n) {
     created_by_name: users(n.created_by), ready_by_name: users(n.ready_by), released_by_name: users(n.released_by),
     release_requested_by_name: users(n.release_requested_by), sent_by_name: users(n.sent_by),
     photo_policy: S.orgSettings(n.org_id).netPhotoPolicy,
+    lock_policy: S.orgSettings(n.org_id).lockNoPolicy,
     points,
     files: q.all(`SELECT f.id,f.original_name,f.mime,f.folder FROM net_files nf JOIN files f ON f.id=nf.file_id WHERE nf.net_id=?`, n.id),
     permits: q.all(`SELECT id,number,title,type,status,valid_from,valid_to FROM permits WHERE net_id=? AND status!='template'`, n.id),
@@ -730,9 +783,17 @@ api.put('/nets/:id/points/:pid', need(isCustomer), wrap((req, res) => {
   const pt = q.get(`SELECT * FROM net_points WHERE id=? AND net_id=?`, req.params.pid, n.id);
   if (!pt) fail('Kohtaa ei löytynyt', 404);
   const b = req.body;
+  // Käsin muutettu lukon numero: sama lukko ei saa olla kiinni kahdessa kohdassa, ja tagitieto nollautuu
+  const newLock = b.lock_no === undefined ? undefined : normLockNo(b.lock_no) || null;
+  if (newLock !== undefined && (newLock || '').toLowerCase() !== (pt.lock_no || '').toLowerCase()) {
+    const u = n.status !== 'template' && ['isolated', 'verified'].includes(pt.status) && lockInUse(n.org_id, newLock, pt.id);
+    if (u) fail(inUseText(newLock, u), 409);
+    q.run(`UPDATE net_points SET lock_uid=NULL, lock_source=? WHERE id=?`, newLock ? 'manual' : null, pt.id);
+  }
+  if (newLock !== undefined) b.lock_no = newLock;
   if (['draft', 'isolating', 'template'].includes(n.status) && isPlanner(req.user)) {
     q.run(`UPDATE net_points SET point=?, energy_type=?, method=?, lock_no=?, equipment_id=?, note=?, seq=?, manual_valve=? WHERE id=?`,
-      b.point ?? pt.point, b.energy_type ?? pt.energy_type, b.method ?? pt.method, b.lock_no ?? pt.lock_no, b.equipment_id ?? pt.equipment_id, b.note ?? pt.note, b.seq ?? pt.seq,
+      b.point ?? pt.point, b.energy_type ?? pt.energy_type, b.method ?? pt.method, b.lock_no === undefined ? pt.lock_no : b.lock_no, b.equipment_id ?? pt.equipment_id, b.note ?? pt.note, b.seq ?? pt.seq,
       b.manual_valve === undefined ? pt.manual_valve : (b.manual_valve ? 1 : 0), pt.id);
   } else if (b.lock_no !== undefined || b.note !== undefined) {
     q.run(`UPDATE net_points SET lock_no=COALESCE(?,lock_no), note=COALESCE(?,note) WHERE id=?`, b.lock_no ?? null, b.note ?? null, pt.id);
@@ -826,8 +887,19 @@ api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
   const pt = q.get(`SELECT * FROM net_points WHERE id=? AND net_id=?`, req.params.pid, n.id);
   if (!pt) fail('Kohtaa ei löytynyt', 404);
   const now = nowIso(), uid = req.user.id, a = req.params.action;
-  if (req.body.lock_no) q.run(`UPDATE net_points SET lock_no=? WHERE id=?`, req.body.lock_no, pt.id);
   if (req.body.note) q.run(`UPDATE net_points SET note=? WHERE id=?`, req.body.note, pt.id);
+  // Lukon numero: luettu NFC-tagista (lock_uid) tai syötetty käsin. Sama lukko ei voi olla kiinni kahdessa kohdassa.
+  const setLock = () => {
+    const given = req.body.lock_uid || normLockNo(req.body.lock_no);
+    const lk = given ? resolveLock(n.org_id, req.body) : { lock_no: pt.lock_no, lock_uid: pt.lock_uid };
+    if (!lk.lock_no && S.orgSettings(n.org_id).lockNoPolicy === 'required')
+      fail(req.body.lock_uid ? 'Tagia ei ole rekisteröity eikä siihen ole kirjoitettu lukon numeroa. Syötä lukon numero käsin.' : 'Lukon numero vaaditaan: lue lukon avaimen NFC-tagi tai syötä numero käsin');
+    const u = lockInUse(n.org_id, lk.lock_no, pt.id);
+    if (u) fail(inUseText(lk.lock_no, u), 409);
+    const source = !given ? pt.lock_source : req.body.lock_uid || req.body.nfc ? 'nfc' : 'manual';
+    q.run(`UPDATE net_points SET lock_no=?, lock_uid=?, lock_source=? WHERE id=?`, lk.lock_no, lk.lock_uid || null, lk.lock_no ? source || 'manual' : null, pt.id);
+    return lk;
+  };
   // Lukitukset tehdään annetussa järjestyksessä
   const earlierOpen = () => q.get(`SELECT seq, point FROM net_points WHERE net_id=? AND status='pending' AND (seq<? OR (seq=? AND id<?)) ORDER BY seq, id LIMIT 1`,
     n.id, pt.seq, pt.seq, pt.id);
@@ -840,6 +912,7 @@ api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
     const skipped = pt.manual_valve && !photos;
     if (skipped && S.orgSettings(n.org_id).netPhotoPolicy === 'required') fail('Käsiventtiilistä vaaditaan todistuskuva ennen kuittausta');
     if (skipped && !req.body.skip_photo) fail('Käsiventtiilistä suositellaan vahvasti todistuskuvaa. Ota kuva tai vahvista kuittaus ilman kuvaa.');
+    setLock();
     q.run(`UPDATE net_points SET status='verified', isolated_by=COALESCE(isolated_by,?), isolated_at=COALESCE(isolated_at,?), verified_by=?, verified_at=?, photo_skipped=? WHERE id=?`,
       uid, now, uid, now, skipped ? 1 : 0, pt.id);
     if (n.status === 'draft') q.run(`UPDATE net_forms SET status='isolating' WHERE id=?`, n.id);
@@ -847,6 +920,7 @@ api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
     if (!['draft', 'isolating'].includes(n.status)) fail('NET-tila on jo valmis');
     if (pt.status !== 'pending') fail('Kohta on jo lukittu');
     checkOrder();
+    setLock();
     q.run(`UPDATE net_points SET status='isolated', isolated_by=?, isolated_at=? WHERE id=?`, uid, now, pt.id);
     if (n.status === 'draft') q.run(`UPDATE net_forms SET status='isolating' WHERE id=?`, n.id);
   } else if (a === 'verify') {
@@ -868,7 +942,8 @@ api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
       notify(orgUsers(n.org_id, ['admin', 'supervisor']), { title: `NET-tila ${n.number} purettu`, body: n.title, link: `#/nets/${n.id}`, push: false });
     }
   }
-  audit(req.user, 'net_point', pt.id, a, { net: n.id, ...(a === 'complete' && req.body.skip_photo ? { photo_skipped: true } : {}) });
+  const lockInfo = ['complete', 'isolate'].includes(a) ? q.get(`SELECT lock_no, lock_uid, lock_source FROM net_points WHERE id=?`, pt.id) : {};
+  audit(req.user, 'net_point', pt.id, a, { net: n.id, ...lockInfo, ...(a === 'complete' && req.body.skip_photo ? { photo_skipped: true } : {}) });
   netChanged(n);
   res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
 }));

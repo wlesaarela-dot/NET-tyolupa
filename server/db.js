@@ -49,6 +49,18 @@ CREATE TABLE IF NOT EXISTS departments (
   org_id INTEGER NOT NULL REFERENCES orgs(id),
   name TEXT NOT NULL
 );
+-- Lukkorekisteri: lukon avaimen NFC-tagin tunniste (UID) → lukon numero
+CREATE TABLE IF NOT EXISTS lock_tags (
+  id INTEGER PRIMARY KEY,
+  org_id INTEGER NOT NULL REFERENCES orgs(id),
+  uid TEXT NOT NULL,
+  lock_no TEXT NOT NULL COLLATE NOCASE,
+  note TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (org_id, uid),
+  UNIQUE (org_id, lock_no)
+);
 CREATE TABLE IF NOT EXISTS plants (
   id INTEGER PRIMARY KEY,
   org_id INTEGER NOT NULL REFERENCES orgs(id),
@@ -234,6 +246,9 @@ addColumn('net_forms', 'sent_by', 'INTEGER REFERENCES users(id)');
 addColumn('net_forms', 'sent_at', 'TEXT');
 addColumn('net_points', 'manual_valve', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('net_points', 'photo_skipped', 'INTEGER NOT NULL DEFAULT 0');
+// Lukon tunnistus: NFC-tagin UID ja tapa ('nfc' = luettu tagista, 'manual' = syötetty käsin)
+addColumn('net_points', 'lock_uid', 'TEXT');
+addColumn('net_points', 'lock_source', 'TEXT');
 // Osastot: laitteelle (periytyy alalaitteille), työluvalle ja NET-listalle; käyttäjän näkymäasetukset
 addColumn('equipment', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');
 addColumn('permits', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');

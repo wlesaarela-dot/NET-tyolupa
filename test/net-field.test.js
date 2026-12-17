@@ -87,20 +87,20 @@ test('insinööri laatii listan, operaattori lukitsee järjestyksessä todistusk
   assert.equal(r.body.points[1].photos.length, 1);
   const fileId = r.body.points[1].photos[0].id;
   assert.equal((await fetch(`${base}/api/files/${fileId}/raw`)).status, 401);
-  assert.equal((await op('POST', `/api/nets/${net.id}/points/${v101.id}/complete`, {})).status, 200);
+  assert.equal((await op('POST', `/api/nets/${net.id}/points/${v101.id}/complete`, { lock_no: 'L-2' })).status, 200);
 
   // Pääkäyttäjä vaihtaa kuvan vahvaksi suositukseksi: ohitus vaatii vahvistuksen ja kirjataan
   await admin('PUT', '/api/org', { settings: { netPhotoPolicy: 'recommended' } });
   r = await op('POST', `/api/nets/${net.id}/points/${v102.id}/complete`, {});
   assert.equal(r.status, 400);
-  r = await op('POST', `/api/nets/${net.id}/points/${v102.id}/complete`, { skip_photo: true });
+  r = await op('POST', `/api/nets/${net.id}/points/${v102.id}/complete`, { skip_photo: true, lock_no: 'L-3' });
   assert.equal(r.status, 200);
   assert.equal(r.body.points[2].photo_skipped, 1);
   assert.equal(r.body.photo_policy, 'recommended');
   // Peruminen palauttaa kohdan ja nollaa ohitusmerkinnän
   r = await op('POST', `/api/nets/${net.id}/points/${v102.id}/undo`);
   assert.equal(r.body.points[2].photo_skipped, 0);
-  await op('POST', `/api/nets/${net.id}/points/${v102.id}/complete`, { skip_photo: true });
+  await op('POST', `/api/nets/${net.id}/points/${v102.id}/complete`, { skip_photo: true });  // lukko L-3 jäi kohdalle
   assert.equal((await op('POST', `/api/nets/${net.id}/ready`)).body.status, 'ready');
 
   // NET-kirjasto: aiempi lista löytyy positiolla (myös alaposition kautta) ja kelpaa pohjaksi

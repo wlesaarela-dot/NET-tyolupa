@@ -82,7 +82,7 @@ test('koko työlupa- ja NET-prosessi säännöt mukaan lukien', async () => {
   // Varmistus ennen lukitusta ei onnistu
   assert.equal((await op('POST', `/api/nets/${net.id}/points/${pts[0].id}/verify`)).status, 400);
   for (const p of pts) {
-    assert.equal((await op('POST', `/api/nets/${net.id}/points/${p.id}/isolate`, { lock_no: 'L1' })).status, 200);
+    assert.equal((await op('POST', `/api/nets/${net.id}/points/${p.id}/isolate`, { lock_no: `L${p.id}` })).status, 200);
     assert.equal((await op('POST', `/api/nets/${net.id}/points/${p.id}/verify`)).status, 200);
   }
   const ready = (await op('POST', `/api/nets/${net.id}/ready`)).body;

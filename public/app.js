@@ -270,6 +270,7 @@ const ROUTES = [
   [/^\/hours$/, viewHours, ['hours']],
   [/^\/users$/, viewUsers],
   [/^\/settings$/, viewSettings],
+  [/^\/locks$/, viewLocks],
   [/^\/notifications$/, viewNotifications],
 ];
 function parseHash() {
@@ -685,7 +686,7 @@ async function viewNet(id, _, soft) {
     if (!canField || n.status === 'template') return '';
     // Luonnosta ei lukita: lista lähetetään ensin kentälle
     if (n.status === 'isolating') {
-      if (pt.status === 'pending') return `<input class="lockno" data-pid="${pt.id}" placeholder="Lukon nro" value="${esc(pt.lock_no)}" style="width:110px"><button class="btn big primary" data-act="isolate" data-pid="${pt.id}">🔒 Lukitse</button>`;
+      if (pt.status === 'pending') return `<input class="lockno" data-pid="${pt.id}" placeholder="${NFC_SUPPORTED ? '📶 tai nro' : 'Lukon nro'}" value="${esc(pt.lock_no)}" style="width:110px"><button class="btn big primary" data-act="isolate" data-pid="${pt.id}">🔒 Lukitse</button>`;
       if (pt.status === 'isolated') return `<button class="btn big ok" data-act="verify" data-pid="${pt.id}">✔ Varmista 0-energia</button><button class="btn small ghost" data-act="undo" data-pid="${pt.id}">Peru</button>`;
       if (pt.status === 'verified') return `<button class="btn small ghost" data-act="undo" data-pid="${pt.id}">Peru</button>`;
     }
@@ -717,7 +718,7 @@ async function viewNet(id, _, soft) {
         <div class="points">${n.points.map((pt, i) => `<div class="point st-${pt.status}">
           <div class="no">${i + 1}</div>
           <div><div class="what">${esc(pt.point)}</div>
-            <div class="meta">${pt.eq_position ? `${esc(pt.eq_position)} ${esc(pt.eq_name)} · ` : ''}${esc(pt.energy_type)} · ${esc(pt.method)}${pt.lock_no ? ` · lukko <b>${esc(pt.lock_no)}</b>` : ''}
+            <div class="meta">${pt.eq_position ? `${esc(pt.eq_position)} ${esc(pt.eq_name)} · ` : ''}${esc(pt.energy_type)} · ${esc(pt.method)}${lockLabel(pt)}
               ${pt.manual_valve ? tag('🖐 Käsiventtiili', 'info') : ''} ${pt.photo_skipped ? tag('Kuitattu ilman todistuskuvaa', 'danger') : ''}</div>
             <div class="meta">${tag(...POINT_STATUS[pt.status])}
               ${pt.isolated_at ? ` 🔒 ${esc(pt.isolated_by_name)} ${fmt(pt.isolated_at)}` : ''}${pt.verified_at ? ` · ✔ ${esc(pt.verified_by_name)} ${fmt(pt.verified_at)}` : ''}${pt.removed_at ? ` · 🔓 ${esc(pt.removed_by_name)} ${fmt(pt.removed_at)}` : ''}</div>
@@ -763,7 +764,17 @@ async function viewNet(id, _, soft) {
   $('#netDept')?.addEventListener('change', async (e) => { if (await act(() => api(`api/nets/${id}`, { method: 'PUT', body: { department_id: e.target.value || null } }), 'Osasto tallennettu')) reload(); });
   const pointAct = async (pid, action) => {
     const body = {};
-    if (action === 'isolate') { const ln = $(`.lockno[data-pid="${pid}"]`)?.value; if (ln) body.lock_no = ln; }
+    if (action === 'isolate') {
+      const ln = $(`.lockno[data-pid="${pid}"]`)?.value.trim();
+      if (ln) body.lock_no = ln;
+      else {
+        // Lukitse-painike pyytää lukon avaimen NFC-tagia (tai numeroa käsin)
+        const pt = n.points.find((p) => p.id === Number(pid));
+        const lk = await askLock({ title: `Lukitse: ${pt?.point || ''}`, pointId: pid, required: n.lock_policy !== 'optional' });
+        if (!lk) return;
+        Object.assign(body, lk);
+      }
+    }
     if (action === 'remove' && !confirm('Poistetaanko lukitus? Varmista, että kaikki ovat poistuneet työkohteesta.')) return;
     if (await act(() => api(`api/nets/${id}/points/${pid}/${action}`, { method: 'POST', body }))) reload();
   };
@@ -805,6 +816,93 @@ async function shrinkImage(file, max = 1920) {
     return blob ? new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
   } catch { return file; }
 }
+// ======================= NFC: lukon numero avaimen tagista =======================
+// Web NFC (NDEFReader) toimii vain Android-laitteen Chromessa HTTPS-yhteydellä. Muualla lukon numero syötetään käsin.
+const NFC_SUPPORTED = 'NDEFReader' in window;
+const NFC_LIMIT = 'NFC-luku toimii Android-puhelimen tai -tabletin Chrome-selaimessa. iPhonessa, iPadissa ja tietokoneella syötä lukon numero käsin.';
+const lockLabel = (p) => (p.lock_no ? ` · lukko <b>${esc(p.lock_no)}</b>${p.lock_source === 'nfc' ? ' <span title="Luettu NFC-tagista">📶</span>' : ''}` : '');
+function ndefText(message) {
+  for (const r of message?.records || []) {
+    try { if (r.recordType === 'text') return new TextDecoder(r.encoding || 'utf-8').decode(r.data).trim(); } catch { /* seuraava tietue */ }
+  }
+  return '';
+}
+function nfcError(e) {
+  if (e?.name === 'NotAllowedError') return 'NFC:n käyttölupa evättiin. Salli NFC selaimen sivustoasetuksista.';
+  if (e?.name === 'NotSupportedError') return 'Laitteessa ei ole NFC:tä.';
+  if (e?.name === 'NotReadableError') return 'NFC ei ole käytettävissä. Tarkista, että NFC on päällä laitteen asetuksissa.';
+  return e?.message || 'NFC-virhe';
+}
+/** Kuuntelee tageja, kunnes signal katkaistaan. onTag({ uid, text }) */
+async function nfcScan(signal, onTag, onBadRead) {
+  const reader = new NDEFReader();
+  reader.onreading = (e) => onTag({ uid: e.serialNumber || '', text: ndefText(e.message) });
+  reader.onreadingerror = () => onBadRead?.();
+  await reader.scan({ signal });
+}
+/**
+ * Lukon tunnistus: pyytää lukon avaimen NFC-tagia (tai käsin syötettyä numeroa), tarkistaa rekisteristä
+ * numeron ja ettei lukko ole jo käytössä. Palauttaa { lock_no, lock_uid, nfc } tai null (peruttu); {} = ilman lukkoa.
+ */
+function askLock({ title, pointId, required = true }) {
+  return new Promise((resolve) => {
+    const ctrl = new AbortController();
+    const el = document.createElement('div');
+    el.className = 'modal-back';
+    el.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="Lukon tunnistus">
+      <h2>🔒 ${esc(title)}</h2>
+      ${NFC_SUPPORTED ? `<div class="nfc-wait" id="nfcState"><span class="nfc-icon">📶</span><div><b>Lähennä lukon avaimen NFC-tagi</b><div class="small muted">laitteen takapuolelle, kunnes laite värähtää</div></div></div>`
+        : `<div class="alert info small">${esc(NFC_LIMIT)}</div>`}
+      <form id="lockMan" class="field" data-nodirty><label>${NFC_SUPPORTED ? 'Tai syötä lukon numero käsin' : 'Lukon numero'}</label>
+        <div class="actions"><input name="lock_no" placeholder="esim. L-104" autocomplete="off" style="flex:1;min-width:0"><button class="btn primary">Käytä</button></div></form>
+      <div id="lockMsg"></div>
+      <div class="actions" style="justify-content:flex-end;margin-top:.8rem">${required ? '' : '<button type="button" class="btn ghost" data-skip>Ilman lukkoa</button>'}<button type="button" class="btn" data-cancel>Peruuta</button></div>
+    </div>`;
+    document.body.appendChild(el);
+    let finished = false, busy = false, tagUid = null, tagRead = false;
+    const done = (v) => { if (finished) return; finished = true; ctrl.abort(); el.remove(); resolve(v); };
+    const msg = (html, cls = 'danger') => { $('#lockMsg', el).innerHTML = html ? `<div class="alert ${cls}" style="margin:.6rem 0 0">${html}</div>` : ''; };
+    const check = async (lock_no, lock_uid, nfc) => {
+      if (busy || finished) return;
+      busy = true;
+      try {
+        const qs = new URLSearchParams({ point_id: pointId || '' });
+        if (lock_uid) qs.set('uid', lock_uid);
+        if (lock_no) qs.set('lock_no', lock_no);
+        const r = await api(`api/locks/resolve?${qs}`);
+        if (!r.lock_no) {
+          tagUid = r.lock_uid; tagRead = true;
+          msg(`Tagi <span class="mono">${esc(r.lock_uid)}</span> luettiin, mutta sitä ei ole lukkorekisterissä eikä siihen ole kirjoitettu lukon numeroa. Syötä lukon numero käsin.`, 'warn');
+          $('[name=lock_no]', el).focus();
+          return;
+        }
+        if (r.in_use) {
+          navigator.vibrate?.([80, 60, 80]);
+          msg(`Lukko <b>${esc(r.lock_no)}</b> on jo käytössä: ${esc(r.in_use.number || '')} ${esc(r.in_use.title)}, kohta ${esc(r.in_use.point)}. Käytä toista lukkoa.`);
+          return;
+        }
+        navigator.vibrate?.(150);
+        $('#nfcState', el)?.classList.add('ok');
+        msg(`✔ Lukko <b>${esc(r.lock_no)}</b>${nfc ? ' luettu tagista' : ''}`, 'ok');
+        setTimeout(() => done({ lock_no: r.lock_no, lock_uid: r.lock_uid || undefined, nfc: nfc || undefined }), 700);
+      } catch (e) { msg(esc(e.message)); } finally { busy = false; }
+    };
+    $('#lockMan', el).onsubmit = (e) => {
+      e.preventDefault();
+      const v = e.target.lock_no.value.trim();
+      if (!v) return msg('Syötä lukon numero');
+      check(v, tagUid, tagRead);
+    };
+    $('[data-cancel]', el).onclick = () => done(null);
+    el.addEventListener('keydown', (e) => { if (e.key === 'Escape') done(null); });
+    el.addEventListener('click', (e) => { if (e.target === el) done(null); });
+    $('[data-skip]', el)?.addEventListener('click', () => done({}));
+    if (NFC_SUPPORTED) {
+      nfcScan(ctrl.signal, (t) => { msg(''); tagUid = null; tagRead = false; check(t.text, t.uid, true); }, () => msg('Tagia ei voitu lukea. Pidä tagi paikallaan laitteen takana.', 'warn'))
+        .catch((e) => { if (e?.name !== 'AbortError' && !finished) $('#nfcState', el).outerHTML = `<div class="alert warn small">${esc(nfcError(e))} Syötä lukon numero käsin.</div>`; });
+    } else setTimeout(() => $('[name=lock_no]', el)?.focus(), 50);
+  });
+}
 const isReleasing = (n) => ['release_requested', 'releasing'].includes(n.status);
 function fieldCard(n) {
   const rel = isReleasing(n);
@@ -836,6 +934,7 @@ async function viewFieldNet(id, _, soft) {
   const cur = ['isolating', 'draft', 'release_requested', 'releasing'].includes(n.status) ? steps.find((p) => !isDone(p)) : null;
   const doneCount = steps.filter(isDone).length, total = steps.length;
   const required = n.photo_policy === 'required';
+  const lockReq = n.lock_policy !== 'optional';
   const blocked = rel && n.release_blockers.length > 0;
   const photoBlock = (p) => `<div class="fphotos">
       <div class="thumbs big">${p.photos.map((f) => `<span><a href="api/files/${f.id}/raw" target="_blank" rel="noopener"><img src="api/files/${f.id}/raw" alt="Todistuskuva"></a>
@@ -854,12 +953,16 @@ async function viewFieldNet(id, _, soft) {
         <dl class="kv fs-kv">
           ${p.eq_position ? `<dt>Positio</dt><dd><span class="mono">${esc(p.eq_position)}</span> ${esc(p.eq_name)}</dd>` : ''}
           <dt>Energia</dt><dd>${esc(p.energy_type)}</dd><dt>Erotustapa</dt><dd>${esc(p.method)}</dd>
-          ${p.lock_no && rel ? `<dt>Lukko</dt><dd><b>${esc(p.lock_no)}</b></dd>` : ''}
+          ${p.lock_no && rel ? `<dt>Lukko</dt><dd><b>${esc(p.lock_no)}</b>${p.lock_source === 'nfc' ? ' 📶' : ''}</dd>` : ''}
           ${p.note ? `<dt>Huomio</dt><dd>${esc(p.note)}</dd>` : ''}
         </dl>
         ${rel ? `<button type="button" class="btn big danger solid wide" id="doRemove" ${blocked ? 'disabled' : ''}>🔓 Poista lukitus</button>` : `
           <div class="grid cols-2">
-            <div class="field"><label>Lukon numero</label><input name="lock_no" value="${esc(p.lock_no || '')}" inputmode="text" placeholder="esim. L-104"></div>
+            <div class="field"><label>Lukon numero${lockReq ? '' : ' (valinnainen)'}</label>
+              <div class="actions" style="flex-wrap:nowrap"><input name="lock_no" id="lockNo" value="${esc(p.lock_no || '')}" inputmode="text" placeholder="${NFC_SUPPORTED ? 'Lue tagi tai syötä' : 'esim. L-104'}" style="flex:1;min-width:0">
+                <button type="button" class="btn big" id="readTag" title="Lue lukon avaimen NFC-tagi">📶 ${NFC_SUPPORTED ? 'Lue tagi' : 'Tagi'}</button></div>
+              <input type="hidden" name="lock_uid" value="${esc(p.lock_uid || '')}"><input type="hidden" name="nfc" value="${p.lock_source === 'nfc' ? '1' : ''}">
+              ${p.lock_source === 'nfc' && p.lock_no ? '<div class="small ok-text">📶 Luettu NFC-tagista</div>' : ''}</div>
             <div class="field"><label>Huomio (valinnainen)</label><input name="note" value="${esc(p.note || '')}"></div>
           </div>
           ${photoBlock(p)}
@@ -868,7 +971,7 @@ async function viewFieldNet(id, _, soft) {
     }
     if (isDone(p)) {
       const who = rel ? `🔓 ${esc(p.removed_by_name || '')} ${fmt(p.removed_at)}` : `✔ ${esc(p.verified_by_name || p.isolated_by_name || '')} ${fmt(p.verified_at || p.isolated_at)}`;
-      return `<div class="fstep done"><span class="fs-no">✔</span><div style="flex:1"><div><b>${no}.</b> ${esc(p.point)}${p.lock_no ? ` · lukko <b>${esc(p.lock_no)}</b>` : ''}</div>
+      return `<div class="fstep done"><span class="fs-no">✔</span><div style="flex:1"><div><b>${no}.</b> ${esc(p.point)}${lockLabel(p)}</div>
         <div class="small muted">${who} ${p.photo_skipped ? tag('ilman kuvaa', 'danger') : ''}</div>
         ${p.photos.length ? `<div class="thumbs">${p.photos.map((f) => `<a href="api/files/${f.id}/raw" target="_blank" rel="noopener"><img src="api/files/${f.id}/raw" loading="lazy" alt=""></a>`).join('')}</div>` : ''}</div>
         ${!rel && n.status === 'isolating' && (steps.indexOf(p) + 1 === steps.length ? !cur : steps[steps.indexOf(p) + 1] === cur) ? `<button class="btn small ghost" data-undo="${p.id}">Peru</button>` : ''}</div>`;
@@ -909,13 +1012,33 @@ async function viewFieldNet(id, _, soft) {
   $$('[data-delphoto]').forEach((b) => (b.onclick = async () => {
     if (confirm('Poistetaanko kuva?') && await act(() => api(`api/nets/${id}/points/${cur.id}/photos/${b.dataset.delphoto}`, { method: 'DELETE' }))) fresh();
   }));
+  // Lukon tunnistus: tagin luku täyttää numeron; käsin muutettu numero ei ole enää tagista
+  const fillLock = (lk) => {
+    const f = $('#stepf');
+    f.lock_no.value = lk.lock_no || ''; f.lock_uid.value = lk.lock_uid || ''; f.nfc.value = lk.nfc ? '1' : '';
+    f.setAttribute('data-dirty', '');
+  };
+  $('#lockNo')?.addEventListener('input', () => { const f = $('#stepf'); f.lock_uid.value = ''; f.nfc.value = ''; });
+  $('#readTag')?.addEventListener('click', async () => {
+    const lk = await askLock({ title: `Lukitse: ${cur.point}`, pointId: cur.id, required: lockReq });
+    if (lk) fillLock(lk);
+  });
   $('#doComplete')?.addEventListener('click', async () => {
-    const body = formData($('#stepf'));
+    let body = formData($('#stepf'));
     if (cur.manual_valve && !cur.photos.length) {
       if (required) return toast('Ota ensin todistuskuva käsiventtiilistä', 'danger');
       if (!confirm('Käsiventtiilistä suositellaan vahvasti todistuskuvaa.\n\nKuitataanko ilman kuvaa? Ohitus jää näkyviin lukituslistaan.')) return;
       body.skip_photo = true;
     }
+    // Lukitse/kuittaa pyytää lukon avaimen NFC-tagia, jos lukon numeroa ei vielä ole
+    if (!body.lock_no.trim()) {
+      const lk = await askLock({ title: `Lukitse: ${cur.point}`, pointId: cur.id, required: lockReq });
+      if (!lk) return;
+      fillLock(lk);
+      body = { ...body, ...formData($('#stepf')) };
+    }
+    body.nfc = !!body.nfc;
+    if (!body.lock_uid) delete body.lock_uid;
     if (await act(() => api(`api/nets/${id}/points/${cur.id}/complete`, { method: 'POST', body }), `Kohta ${n.points.indexOf(cur) + 1} kuitattu`)) fresh();
   });
   $('#doRemove')?.addEventListener('click', async () => {
@@ -1286,6 +1409,7 @@ async function viewSettings() {
         <h3>Vaihda salasana</h3><form id="pwf" data-nodirty><div class="field"><input type="password" name="current" placeholder="Nykyinen salasana" required></div>
           <div class="field"><input type="password" name="password" placeholder="Uusi salasana (väh. 8)" minlength="8" required></div><button class="btn">Vaihda</button></form>
       </div>
+      ${isManager() ? lockSettingsPanel() : ''}
       ${isCustomer() && (depts().length || isAdmin()) ? deptSettingsPanel() : ''}
       <div class="panel"><h3>Yritys</h3><dl class="kv"><dt>Nimi</dt><dd>${esc(ME.org.name)}</dd><dt>Y-tunnus</dt><dd>${esc(ME.org.business_id || '–')}</dd>
         ${ME.org.join_code ? `<dt>${isCustomer() ? 'Liittymiskoodi urakoitsijoille' : 'Yrityskoodi työntekijöille'}</dt><dd class="mono" style="font-size:1.2rem;color:var(--accent)">${esc(ME.org.join_code)}</dd>` : ''}</dl>
@@ -1299,6 +1423,11 @@ async function viewSettings() {
           <select name="netPhotoPolicy" style="max-width:520px">
             <option value="required" ${sel('required', s.netPhotoPolicy)}>Pakollinen – kohtaa ei voi kuitata ilman kuvaa</option>
             <option value="recommended" ${sel('recommended', s.netPhotoPolicy)}>Vahva suositus – ohitus vaatii vahvistuksen ja jää näkyviin</option></select></div>
+        <div class="field" style="margin-top:.6rem"><label>Lukon numero NET-lukituksessa (NFC-tagi tai käsin)</label>
+          <select name="lockNoPolicy" style="max-width:520px">
+            <option value="required" ${sel('required', s.lockNoPolicy)}>Pakollinen – jokaiseen kohtaan luetaan lukon tagi tai syötetään numero</option>
+            <option value="optional" ${sel('optional', s.lockNoPolicy)}>Valinnainen – kohdan voi kuitata ilman lukkoa</option></select>
+          <div class="hint">Lukkojen tagit rekisteröidään <a href="#/locks">lukkorekisteriin</a>.</div></div>
         <div class="field" style="margin-top:.6rem"><label>Varoita vanhenevasta työluvasta (minuuttia ennen)</label><input type="number" name="expiryWarnMinutes" min="5" value="${s.expiryWarnMinutes}" style="max-width:140px"></div>
         <button class="btn primary">Tallenna</button></form>
       <div class="panel"><h3>📺 Valvomonäyttö</h3><p class="muted small">Avaa osoite TV:ssä tai valvomon näytöllä. Näyttö päivittyy reaaliajassa eikä vaadi kirjautumista. Pidä osoite vain omassa käytössä.</p>
@@ -1311,7 +1440,121 @@ async function viewSettings() {
   $('#lf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/org/links', { method: 'POST', body: formData(e.target) }), 'Liitetty tilaajaan')) viewSettings(); });
   $('#sf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/org', { method: 'PUT', body: { settings: formData(e.target) } }), 'Asetukset tallennettu')) { await refreshMe(); viewSettings(); } });
   bindDeptSettings();
+  bindLockSettings();
   $('#newToken')?.addEventListener('click', async () => { if (confirm('Vanha näyttöosoite lakkaa toimimasta. Jatketaanko?') && await act(() => api('api/org/display-token', { method: 'POST' }))) { await refreshMe(); viewSettings(); } });
+}
+
+// ======================= Lukkorekisteri (NFC-tagit) =======================
+// Seuraava vapaa lukon numero ehdotukseksi: suurin "L-123"-muotoinen + 1
+function nextLockNo(locks) {
+  let best = null;
+  for (const l of locks) {
+    const m = /^(.*?)(\d+)$/.exec(l.lock_no);
+    if (m && (!best || Number(m[2]) > best.n)) best = { p: m[1], n: Number(m[2]), w: m[2].length };
+  }
+  return best ? `${best.p}${String(best.n + 1).padStart(best.w, '0')}` : 'L-1';
+}
+/** Uusi lukko: luetaan avaimen tagi, annetaan lukolle numero ja tallennetaan rekisteriin. Palauttaa tallennetun lukon tai null. */
+async function newLockDialog() {
+  const locks = await api('api/locks');
+  return new Promise((resolve) => {
+    const ctrl = new AbortController();
+    const el = document.createElement('div');
+    el.className = 'modal-back';
+    el.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="Uusi lukko">
+      <h2>🔑 Uusi lukko</h2>
+      ${NFC_SUPPORTED ? `<div class="nfc-wait" id="nlState"><span class="nfc-icon">📶</span><div><b>Lue uuden lukon avaimen tagi</b><div class="small muted">Lähennä tagi laitteen takapuolelle</div></div></div>`
+        : `<div class="alert info small">${esc(NFC_LIMIT)} Syötä tagin tunniste (UID) käsin, esim. tagin mukana tulleesta listasta.</div>`}
+      <form id="nlf" data-nodirty>
+        <div class="field"><label>Tagin tunniste (UID)</label><input name="uid" class="mono" required placeholder="${NFC_SUPPORTED ? 'täyttyy, kun tagi luetaan' : '04:a2:1b:...'}" autocomplete="off" ${NFC_SUPPORTED ? 'readonly' : ''}></div>
+        <div class="field"><label>Lukon numero</label><input name="lock_no" required value="${esc(nextLockNo(locks))}" autocomplete="off"></div>
+        <div class="field"><label>Lisätieto (valinnainen)</label><input name="note" placeholder="esim. punainen, sähkö, kaappi 2"></div>
+        <div id="nlMsg"></div>
+        <div class="actions" style="justify-content:flex-end;margin-top:.8rem"><button type="button" class="btn" data-cancel>Peruuta</button><button class="btn primary" id="nlSave" ${NFC_SUPPORTED ? 'disabled' : ''}>Tallenna lukko</button></div>
+      </form>
+    </div>`;
+    document.body.appendChild(el);
+    const f = $('#nlf', el);
+    let finished = false;
+    const done = (v) => { if (finished) return; finished = true; ctrl.abort(); el.remove(); resolve(v); };
+    const msg = (html, cls = 'info') => { $('#nlMsg', el).innerHTML = html ? `<div class="alert ${cls} small">${html}</div>` : ''; };
+    $('[data-cancel]', el).onclick = () => done(null);
+    el.addEventListener('keydown', (e) => { if (e.key === 'Escape') done(null); });
+    el.addEventListener('click', (e) => { if (e.target === el) done(null); });
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      try { const l = await api('api/locks', { method: 'POST', body: formData(f) }); toast(`Lukko ${l.lock_no} lisätty`, 'success'); done(l); }
+      catch (err) { msg(esc(err.message), 'danger'); }
+    };
+    if (NFC_SUPPORTED) {
+      nfcScan(ctrl.signal, (t) => {
+        if (!t.uid) return msg('Tagi ei kerro tunnistettaan (UID). Kokeile toista tagia.', 'warn');
+        const uidNorm = t.uid.toLowerCase();
+        const old = locks.find((l) => l.uid === uidNorm);
+        if (old) { navigator.vibrate?.([80, 60, 80]); return msg(`Tämä tagi on jo lukolla <b>${esc(old.lock_no)}</b>. Lue uuden lukon tagi.`, 'danger'); }
+        navigator.vibrate?.(150);
+        f.uid.value = t.uid;
+        if (t.text && !locks.some((l) => l.lock_no.toLowerCase() === t.text.toLowerCase())) f.lock_no.value = t.text;
+        $('#nlState', el).classList.add('ok');
+        $('#nlState b', el).textContent = 'Tagi luettu';
+        $('#nlState .small', el).textContent = 'Anna lukolle numero alla';
+        $('#nlSave', el).disabled = false;
+        msg('Anna lukolle numero ja tallenna.', 'ok');
+        f.lock_no.focus(); f.lock_no.select();
+      }, () => msg('Tagia ei voitu lukea. Pidä tagi paikallaan laitteen takana.', 'warn'))
+        .catch((e) => {
+          if (e?.name === 'AbortError' || finished) return;
+          $('#nlState', el).outerHTML = `<div class="alert warn small">${esc(nfcError(e))} Syötä tunniste käsin.</div>`;
+          f.uid.readOnly = false; $('#nlSave', el).disabled = false;
+        });
+    } else setTimeout(() => f.uid.focus(), 50);
+  });
+}
+// Asetukset → Lukot: uusien lukkojen lisäys (pääkäyttäjä ja työnjohto)
+function lockSettingsPanel() {
+  return `<div class="panel"><h3>🔑 Lukot</h3>
+    <p class="muted small">Jokaisen lukon avaimessa on NFC-tagi. Lisää uusi lukko painamalla <b>Uusi lukko</b>, lue avaimen tagi ja anna lukolle numero. Sen jälkeen lukon numero tulee lukituksessa tagista automaattisesti.</p>
+    <p id="lockCount" class="small muted"></p>
+    <div class="actions"><button class="btn primary" id="newLock">+ Uusi lukko</button><a class="btn" href="#/locks">Kaikki lukot</a></div>
+  </div>`;
+}
+async function bindLockSettings() {
+  const btn = $('#newLock');
+  if (!btn) return;
+  const count = async () => { const ls = await api('api/locks'); $('#lockCount').textContent = `Rekisterissä ${ls.length} lukkoa, joista ${ls.filter((l) => l.in_use).length} käytössä.`; };
+  btn.onclick = async () => { if (await newLockDialog()) count(); };
+  count().catch(() => {});
+}
+async function viewLocks() {
+  const locks = await api('api/locks');
+  main(`<div class="topbar"><a class="btn" href="#/settings">← Asetukset</a><h1>🔑 Lukot</h1><button class="btn primary" id="newLock2">+ Uusi lukko</button></div>
+    <p class="muted">Rekisteröity tagi kertoo lukon numeron, kun operaattori painaa Lukitse ja lukee tagin. Sama lukko ei voi olla kiinni kahdessa kohdassa yhtä aikaa.
+      ${NFC_SUPPORTED ? 'Painike ✍ kirjoittaa lukon numeron myös tagiin, jolloin tagi toimii ilman rekisteriäkin.' : ''}</p>
+    ${NFC_SUPPORTED ? '' : `<div class="alert info small">${esc(NFC_LIMIT)}</div>`}
+    <div class="panel"><h3>Rekisteröidyt lukot (${locks.length})</h3>
+      <input id="lockFilter" placeholder="Hae numerolla, tunnisteella tai lisätiedolla" style="margin-bottom:.6rem">
+      <div class="lock-list">${locks.map((l) => `<div class="lock-row" data-q="${esc(`${l.lock_no} ${l.uid} ${l.note || ''}`.toLowerCase())}">
+        <b class="lock-no">${esc(l.lock_no)}</b><span class="mono small muted">${esc(l.uid)}</span><span class="small">${esc(l.note || '')}</span>
+        <span>${l.in_use ? `<a href="#/nets/${l.in_use.net_id}">${tag(`Käytössä: ${l.in_use.number || ''} · ${l.in_use.point}`, 'warn')}</a>` : tag('Vapaa', 'ok')}</span>
+        <span class="actions" style="flex-wrap:nowrap">${NFC_SUPPORTED ? `<button class="btn small ghost" data-writelock="${esc(l.lock_no)}" title="Kirjoita numero tagiin">✍</button>` : ''}<button class="btn small ghost" data-dellock="${l.id}" title="Poista rekisteristä">✕</button></span></div>`).join('') || '<p class="muted">Ei vielä lukkoja. Lisää ensimmäinen painamalla Uusi lukko.</p>'}</div>
+      <div id="nfcMsg"></div>
+    </div>`);
+  $('#newLock2').onclick = async () => { if (await newLockDialog()) viewLocks(); };
+  $('#lockFilter').oninput = (e) => { const v = e.target.value.toLowerCase().trim(); $$('.lock-row').forEach((r) => (r.hidden = !!v && !r.dataset.q.includes(v))); };
+  $$('[data-dellock]').forEach((b) => (b.onclick = async () => { if (confirm('Poistetaanko lukko rekisteristä?') && await act(() => api(`api/locks/${b.dataset.dellock}`, { method: 'DELETE' }))) viewLocks(); }));
+  const msg = (html, cls = 'info') => { $('#nfcMsg').innerHTML = html ? `<div class="alert ${cls} small" style="margin-top:.6rem">${html}</div>` : ''; };
+  let ctrl = null;
+  window.addEventListener('hashchange', () => ctrl?.abort(), { once: true });
+  $$('[data-writelock]').forEach((b) => (b.onclick = async () => {
+    const no = b.dataset.writelock;
+    ctrl?.abort(); ctrl = new AbortController();
+    msg(`✍ Lähennä lukon ${esc(no)} tagi kirjoittaaksesi numeron siihen…`);
+    try {
+      await new NDEFReader().write({ records: [{ recordType: 'text', lang: 'fi', data: no }] }, { signal: ctrl.signal });
+      navigator.vibrate?.(150);
+      msg(`✔ Numero <b>${esc(no)}</b> kirjoitettu tagiin.`, 'ok');
+    } catch (e) { if (e?.name !== 'AbortError') msg(esc(nfcError(e)), 'danger'); }
+  }));
 }
 
 // Osastovalinta (jokainen tilaajan käyttäjä itselleen) ja osastojen ylläpito (pääkäyttäjä)
