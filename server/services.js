@@ -2,6 +2,7 @@
 const webpush = require('web-push');
 const crypto = require('crypto');
 const { q } = require('./db');
+const PF = require('./permit-forms');
 
 const nowIso = () => new Date().toISOString();
 
@@ -141,6 +142,7 @@ function approvalBlockers(permit) {
   if (!workers.length) blockers.push('Luvalle ei ole lisätty työntekijöitä');
   const missing = workersMissingSitePermit(permit, workers);
   if (missing.length) blockers.push(`Ei voimassa olevaa työmaalupaa: ${missing.join(', ')}`);
+  blockers.push(...PF.blockers(permit));
   return blockers;
 }
 

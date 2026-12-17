@@ -60,7 +60,7 @@ const formData = (form) => {
 const tag = (label, cls) => `<span class="tag ${cls}">${esc(label)}</span>`;
 
 // ======================= Sanastot =======================
-const PERMIT_TYPES = { general: 'Yleinen työlupa', hot: 'Tulityölupa', tank: 'Säiliötyölupa', excavation: 'Kaivuutyölupa' };
+const PERMIT_TYPES = { general: 'Työlupa', hot: 'Tulityölupa', tank: 'Säiliötyölupa', excavation: 'Kaivuutyölupa' };
 const PERMIT_ICON = { general: '🛠', hot: '🔥', tank: '🛢', excavation: '⛏' };
 const PERMIT_STATUS = { draft: ['Odottaa myöntämistä', 'info'], waiting_net: ['Odottaa NET-tilaa', 'violet'], approved: ['Voimassa', 'ok'], completed: ['Kuitattu valmiiksi', 'muted'], cancelled: ['Peruttu', 'muted'], template: ['Pohja', 'muted'] };
 const NET_STATUS = { draft: ['Luonnos', 'info'], scheduled: ['Aikataulutettu', 'violet'], isolating: ['Lukitus käynnissä', 'warn'], ready: ['NET-tila valmis', 'ok'], release_requested: ['Purkupyyntö lähetetty', 'danger'], releasing: ['Purku käynnissä', 'danger'], released: ['Purettu', 'muted'], template: ['Pohja', 'muted'] };
@@ -92,6 +92,101 @@ const CHECKLISTS = {
   tank: { isolated: 'Säiliö erotettu (sokeointi / lukitus)', emptied: 'Säiliö tyhjennetty ja huuhdeltu', gas_measured: 'Happi-, kaasu- ja myrkkymittaus tehty', ventilation: 'Tuuletus järjestetty', guard: 'Vartija säiliön ulkopuolella', rescue: 'Pelastussuunnitelma ja -välineet', lighting: 'Turvajännitteinen valaistus' },
   excavation: { cables: 'Kaapelinäytöt tehty', pipes: 'Putki- ja johtokartat tarkistettu', shoring: 'Kaivannon tuenta / luiskaus suunniteltu', barriers: 'Kaivanto aidattu ja merkitty', traffic: 'Liikennejärjestelyt sovittu', soil: 'Maaperän pilaantuneisuus selvitetty' },
 };
+
+// Työluvan lomake (palvelimen server/permit-forms.js, tulee /api/me:n mukana).
+// Työlupa on aina pohjana; tulityö, säiliö-/kaivantotyö, kaivuutyö ja sähkötyön vaaranarviointi ovat sen lisäosia.
+const PF = () => ME?.permit_forms || { base: { sections: [] }, addons: {}, resp: [] };
+const isV2 = (p) => p.type === 'general';
+const addonDefs = (p) => (p.addons || []).map((a) => PF().addons[a]).filter(Boolean);
+const permitIcons = (p) => PERMIT_ICON[p.type] + addonDefs(p).map((a) => a.icon).join('');
+const permitTypeLabel = (p) => [PERMIT_TYPES[p.type], ...addonDefs(p).map((a) => a.label)].join(' + ');
+const fReq = (s, o) => (o && o.required !== undefined ? o.required : !!s.required);
+const fVisible = (s, f) => !s.showIf || f[s.showIf[0]] === s.showIf[1];
+
+/** Lomakkeen osio muokattavana. Kentät tunnistetaan data-f-attribuutista (osio.rivi). */
+function formSectionEdit(s, f) {
+  const v = (k) => f[`${s.key}.${k}`];
+  const hint = s.hint ? `<p class="hint">${esc(s.hint)}</p>` : '';
+  const other = s.other ? `<div class="field" style="margin-top:.5rem"><label>${esc(s.other)}</label><input data-f="${s.key}._other" value="${esc(v('_other'))}"></div>` : '';
+  let body = '';
+  if (s.kind === 'fields') {
+    body = `<div class="grid cols-2">${s.items.map(([k, l, o]) => `<div class="field"><label>${esc(l)}${fReq(s, o) ? ' *' : ''}</label>
+      <input data-f="${s.key}.${k}" ${o?.type === 'number' ? `type="number" ${o.min !== undefined ? `min="${o.min}"` : ''}` : ''} value="${esc(v(k))}"></div>`).join('')}</div>`;
+  } else if (s.kind === 'check') {
+    body = `<div class="checks">${s.items.map(([k, l, o]) => `<label class="check"><input type="checkbox" data-f="${s.key}.${k}" ${o?.addon ? `data-addon-toggle="${o.addon}"` : ''} ${o?.detail ? `data-detail-toggle="${s.key}.${k}"` : ''} ${v(k) ? 'checked' : ''}> ${esc(l)}${o?.addon ? '<span class="muted small addon-hint">→ lisäosa</span>' : ''}</label>
+      ${o?.detail ? `<input class="fnote" data-f="${s.key}.${k}.detail" data-detail-for="${s.key}.${k}" placeholder="${esc(o.detail)}" value="${esc(v(`${k}.detail`))}" ${v(k) ? '' : 'hidden'}>` : ''}`).join('')}</div>`;
+  } else if (s.kind === 'resp') {
+    body = `<div class="frows">${s.items.map(([k, l]) => `<div class="frow"><label class="check"><input type="checkbox" data-f="${s.key}.${k}" ${v(k) ? 'checked' : ''}> ${esc(l)}</label>
+      <select data-f="${s.key}.${k}.by" style="width:auto"><option value="">Kuka tekee?</option>${PF().resp.map(([rk, rl]) => `<option value="${rk}" ${sel(rk, v(`${k}.by`))}>${esc(rl)}</option>`).join('')}</select></div>`).join('')}</div>`;
+  } else if (s.kind === 'choice') {
+    body = `<div class="frows">${s.items.map(([k, l]) => {
+      const name = `${s.key}.${k}`;
+      const note = s.noteOn ? `<input class="fnote" data-f="${name}.note" data-note-for="${name}" data-note-on="${s.noteOn}" placeholder="Lisätietoja riskistä ja siltä suojautumisesta" value="${esc(v(`${k}.note`))}" ${v(k) === s.noteOn ? '' : 'hidden'}>` : '';
+      return `<div class="frow"><span class="fl">${esc(l)}</span>
+        <span class="seg">${s.choices.map(([ck, cl]) => `<label><input type="radio" name="${name}" data-f="${name}" value="${ck}" ${v(k) === ck ? 'checked' : ''}><span>${esc(cl)}</span></label>`).join('')}</span>${note}</div>`;
+    }).join('')}</div>`;
+  }
+  const quick = s.quick ? `<button type="button" class="btn small ghost" data-quick="${s.key}" data-quick-val="${s.quick}">Merkitse vastaamattomat: ${esc(s.choices.find(([c]) => c === s.quick)?.[1])}</button>` : '';
+  const cond = s.showIf ? `data-show-if="${s.showIf[0]}" data-show-val="${s.showIf[1]}" ${fVisible(s, f) ? '' : 'hidden'}` : '';
+  return `<div class="fsec-edit" data-section="${s.key}" ${cond}><div class="fhead"><h3>${esc(s.title)}${s.required ? ' <span class="muted small">pakollinen</span>' : ''}</h3>${quick}</div>${hint}${body}${other}</div>`;
+}
+
+/** Kerää lomakkeen vastaukset. Piilotettujen lisäosien kentät jätetään pois. */
+function collectForm(root) {
+  const f = {};
+  $$('[data-f]', root).forEach((el) => {
+    if (el.closest('[data-addon]')?.hidden || el.closest('[data-section]')?.hidden) return;
+    const k = el.dataset.f;
+    if (el.type === 'checkbox') { if (el.checked) f[k] = true; }
+    else if (el.type === 'radio') { if (el.checked) f[k] = el.value; }
+    else if (el.value.trim() && !el.hidden) f[k] = el.value.trim();
+  });
+  return f;
+}
+
+/** Lomakkeen osio luettavana ja tulostettavana. */
+function formSectionView(s, f) {
+  const v = (k) => f[`${s.key}.${k}`];
+  const other = s.other && v('_other') ? `<div class="small"><b>${esc(s.other)}:</b> ${esc(v('_other'))}</div>` : '';
+  let body = '';
+  if (s.kind === 'fields') {
+    const rows = s.items.filter(([k]) => v(k));
+    body = rows.length ? `<dl class="kv">${rows.map(([k, l]) => `<dt>${esc(l)}</dt><dd>${esc(v(k))}</dd>`).join('')}</dl>` : '<p class="muted small">Ei täytetty.</p>';
+  } else if (s.kind === 'check') {
+    const rows = s.items.filter(([k]) => v(k));
+    body = rows.length ? `<ul class="fchecked">${rows.map(([k, l]) => `<li>✔ ${esc(l)}${v(`${k}.detail`) ? `: <span class="muted">${esc(v(`${k}.detail`))}</span>` : ''}</li>`).join('')}</ul>` : (other ? '' : '<p class="muted small">Ei valintoja.</p>');
+  } else if (s.kind === 'resp') {
+    const rows = s.items.filter(([k]) => v(k));
+    const who = (k) => PF().resp.find(([rk]) => rk === v(`${k}.by`))?.[1];
+    body = rows.length ? `<table class="ftable"><tbody>${rows.map(([k, l]) => `<tr><td>✔ ${esc(l)}</td><td class="nowrap">${esc(who(k) || '–')}</td></tr>`).join('')}</tbody></table>` : (other ? '' : '<p class="muted small">Ei turvatoimia.</p>');
+  } else if (s.kind === 'choice') {
+    const label = (ck) => s.choices.find(([c]) => c === ck)?.[1];
+    if (!s.items.some(([k]) => v(k))) body = '<p class="muted small">Ei vastattu.</p>';
+    else body = `<table class="ftable"><tbody>${s.items.map(([k, l]) => {
+      const a = v(k);
+      const flagged = s.noteOn && a === s.noteOn;
+      return `<tr class="${flagged ? 'risk' : ''}"><td>${esc(l)}${v(`${k}.note`) ? `<div class="small">↳ ${esc(v(`${k}.note`))}</div>` : ''}</td><td class="nowrap">${a ? (flagged ? `<b>${esc(label(a))}</b>` : esc(label(a))) : '<span class="muted">–</span>'}</td></tr>`;
+    }).join('')}</tbody></table>`;
+  }
+  return `<div class="fsec"><h4>${esc(s.title)}</h4>${body}${other}</div>`;
+}
+/** Tulosteeseen ja näkymään vain osiot, joissa on jotain sanottavaa. */
+function formSectionShort(s, f) {
+  if (!fVisible(s, f)) return '';
+  const v = (k) => f[`${s.key}.${k}`];
+  const any = s.items.some(([k]) => v(k)) || v('_other');
+  if (!any) return s.required ? formSectionView(s, f) : '';
+  const flag = s.noteOn || s.flag;
+  if (s.kind === 'choice' && flag) {
+    const flagged = s.items.filter(([k]) => v(k) === flag);
+    const rest = s.items.filter(([k]) => v(k) && v(k) !== flag).length;
+    const open = s.items.filter(([k]) => !v(k)).length;
+    const label = (ck) => s.choices.find(([c]) => c === ck)?.[1];
+    return `<div class="fsec"><h4>${esc(s.title)}</h4>${flagged.length ? `<table class="ftable"><tbody>${flagged.map(([k, l]) => `<tr class="risk"><td>${esc(l)}${v(`${k}.note`) ? `<div class="small">↳ ${esc(v(`${k}.note`))}</div>` : ''}</td><td class="nowrap"><b>${esc(label(flag))}</b></td></tr>`).join('')}</tbody></table>` : ''}
+      <div class="small muted">${flagged.length ? 'Muut' : 'Kaikki'} ${rest} kohtaa: ${esc(label(s.choices.find(([c]) => c !== flag)[0]))}${open ? ` · ${open} vastaamatta` : ''}</div></div>`;
+  }
+  return formSectionView(s, f);
+}
 
 // ======================= Tila =======================
 let ME = null;           // { user, org, unread, vapidKey }
@@ -424,8 +519,8 @@ function permitCards(list) {
   return `<div class="card-list">${list.map((p) => {
     const expired = p.status === 'approved' && p.valid_to && new Date(p.valid_to) < new Date();
     return `<a class="pcard s-${p.status} ${expired ? 'expired' : ''}" href="#/permits/${p.id}">
-      <div class="row1"><span>${PERMIT_ICON[p.type]}</span><span class="t">${esc(p.title)}</span>${permitStatusTag(p)}</div>
-      <div class="small muted">${esc(p.number || '')} · ${esc(PERMIT_TYPES[p.type])}${p.work_number ? ` · työnro ${esc(p.work_number)}` : ''}${p.plant_name ? ` · ${esc(p.plant_name)}` : ''}${p.department_name ? ` · 🏷 ${esc(p.department_name)}` : ''}</div>
+      <div class="row1"><span>${permitIcons(p)}</span><span class="t">${esc(p.title)}</span>${permitStatusTag(p)}</div>
+      <div class="small muted">${esc(p.number || '')} · ${esc(permitTypeLabel(p))}${p.work_number ? ` · työnro ${esc(p.work_number)}` : ''}${p.plant_name ? ` · ${esc(p.plant_name)}` : ''}${p.department_name ? ` · 🏷 ${esc(p.department_name)}` : ''}</div>
       <div class="small">${fmt(p.valid_from)} – ${fmt(p.valid_to)}${p.worker_names ? ` · 👷 ${esc(p.worker_names)}` : ''}</div>
       ${p.requires_net ? `<div class="small" style="margin-top:.3rem">NET: ${p.net_number ? `${esc(p.net_number)} ${tag(NET_STATUS[p.net_status]?.[0] || '', NET_STATUS[p.net_status]?.[1] || 'muted')}` : tag('NET-kaavake puuttuu', 'warn')}</div>` : ''}
     </a>`;
@@ -439,7 +534,7 @@ async function viewPermits(_, query, soft) {
       ${isCustomer() || isContractorAdmin() ? `<a class="btn primary" href="#/permits/new">+ ${isCustomer() ? 'Uusi työlupa' : 'Uusi hakemus'}</a>` : ''}</div>
     <form class="actions panel" id="filt" data-nodirty>
       <select name="status" style="width:auto">${[['open', 'Avoimet'], ['approved', 'Voimassa'], ['waiting_net', 'Odottaa NET-tilaa'], ['draft', 'Odottaa myöntämistä'], ['completed', 'Kuitattu valmiiksi'], ['cancelled', 'Perutut'], ['', 'Kaikki']].map(([v, l]) => `<option value="${v}" ${sel(v, status)}>${l}</option>`).join('')}</select>
-      <select name="type" style="width:auto"><option value="">Kaikki tyypit</option>${Object.entries(PERMIT_TYPES).map(([k, l]) => `<option value="${k}" ${sel(k, query.type)}>${l}</option>`).join('')}</select>
+      <select name="type" style="width:auto"><option value="">Kaikki luvat</option>${Object.entries(PERMIT_TYPES).filter(([k]) => k !== 'general').map(([k, l]) => `<option value="${k}" ${sel(k, query.type)}>${PERMIT_ICON[k]} Sisältää: ${l.replace('lupa', '')}</option>`).join('')}</select>
       <input name="q" placeholder="Hae otsikko, numero, työnumero" value="${esc(query.q || '')}" style="max-width:280px">
       <button class="btn">Hae</button>
     </form>
@@ -451,7 +546,9 @@ async function viewPermits(_, query, soft) {
 
 async function viewPermitForm(id, query) {
   const editing = !!id;
-  let p = editing ? await api(`api/permits/${id}`) : { type: query.type || 'general', checklist: {}, requires_net: 0, workers: [], valid_from: isoIn(0), valid_to: isoIn(8) };
+  let p = editing ? await api(`api/permits/${id}`) : { type: 'general', checklist: { v: 2, f: PERMIT_ICON[query.type] && query.type !== 'general' ? { [`hr.${query.type}`]: true } : {} }, requires_net: 0, workers: [], valid_from: isoIn(0), valid_to: isoIn(8) };
+  const v2 = isV2(p);
+  const fv = (v2 && p.checklist?.v === 2 && p.checklist.f) || {};
   const customers = isCustomer() ? [] : await api('api/org/links');
   const [plants, nets, workersAll] = await Promise.all([
     api('api/plants'),
@@ -468,7 +565,8 @@ async function viewPermitForm(id, query) {
     <div class="panel">
       ${!isCustomer() ? `<div class="field"><label>Tilaaja</label><select name="customer_id" ${editing ? 'disabled' : ''}>${customers.map((c) => `<option value="${c.id}" ${sel(c.id, custId)}>${esc(c.name)}</option>`).join('')}</select></div>` : ''}
       <div class="grid cols-3">
-        <div class="field"><label>Lupatyyppi</label><select name="type" id="ptype">${Object.entries(PERMIT_TYPES).map(([k, l]) => `<option value="${k}" ${sel(k, p.type)}>${PERMIT_ICON[k]} ${l}</option>`).join('')}</select></div>
+        ${v2 ? '<input type="hidden" name="type" value="general"><div class="field"><label>Lupa</label><div class="hint" style="margin-top:.4rem">Työlupa. Erikoisluvat (tulityö, säiliö, sähkötyö…) lisätään alta kohdasta Korkean riskin työt.</div></div>'
+          : `<div class="field"><label>Lupatyyppi</label><select name="type" id="ptype" disabled><option value="${p.type}">${PERMIT_ICON[p.type]} ${PERMIT_TYPES[p.type]} (vanha erillinen lupa)</option></select></div>`}
         <div class="field"><label>Työnumero</label><input name="work_number" value="${esc(p.work_number)}" placeholder="esim. WO-24017"><div class="hint">Tunnit kirjataan tälle työnumerolle</div></div>
         ${isCustomer() ? `<div class="field"><label>Työnsuorittaja</label><select name="contractor_id"><option value="">– oma henkilöstö –</option>${contractors.map((c) => `<option value="${c.id}" ${sel(c.id, p.contractor_id)}>${esc(c.name)}</option>`).join('')}</select></div>` : '<div></div>'}
       </div>
@@ -492,8 +590,13 @@ async function viewPermitForm(id, query) {
         <option value="">– valitse –</option><option value="new">+ Luo uusi NET-kaavake tälle työlle</option>
         ${nets.map((n) => `<option value="${n.id}" ${sel(n.id, p.net_id)}>${esc(n.number)} ${esc(n.title)} (${NET_STATUS[n.status][0]})</option>`).join('')}</select></div>` : '<p class="hint">Tilaaja liittää NET-kaavakkeen lupaan.</p>'}
     </div>
-    <div class="panel"><h3>Tarkistuslista</h3><div class="checks" id="checklist"></div>
-      <div class="field" style="margin-top:.6rem"><label>Lisätiedot / tulityövartija / mittaustulokset</label><input id="clnotes" value="${esc(p.checklist?.notes)}"></div></div>
+    ${v2 ? `<div id="pform">
+      ${PF().base.sections.map((sec) => `<div class="panel fpanel" id="fs-${sec.key}">${formSectionEdit(sec, fv)}</div>`).join('')}
+      ${Object.entries(PF().addons).map(([ak, a]) => `<div class="panel fpanel addon" data-addon="${ak}" ${fv[`hr.${ak}`] ? '' : 'hidden'}>
+        <h2>${a.icon} ${esc(a.label)} <span class="muted small">lisäosa, käyttää työluvan tietoja</span></h2>
+        ${a.sections.map((sec) => `<div class="fsub">${formSectionEdit(sec, fv)}</div>`).join('')}</div>`).join('')}
+    </div>` : `<div class="panel"><h3>Tarkistuslista</h3><div class="checks" id="checklist"></div>
+      <div class="field" style="margin-top:.6rem"><label>Lisätiedot / tulityövartija / mittaustulokset</label><input id="clnotes" value="${esc(p.checklist?.notes)}"></div></div>`}
     <div class="panel"><h3>Työntekijät</h3>
       ${ME.org.settings?.requireSitePermit !== false && isCustomer() ? '<p class="hint">Urakoitsijan työntekijällä on oltava voimassa oleva työmaalupa koko luvan ajalle.</p>' : ''}
       <div class="checks">${workerList.map((w) => `<label class="check"><input type="checkbox" data-multi="1" name="workers" value="${w.id}" ${workerIds.has(w.id) ? 'checked' : ''}>
@@ -506,6 +609,7 @@ async function viewPermitForm(id, query) {
     </div>
   </form>`);
   const renderChecklist = () => {
+    if (v2) return;
     const t = $('#ptype').value;
     $('#checklist').innerHTML = Object.entries(CHECKLISTS[t]).map(([k, l]) => `<label class="check"><input type="checkbox" class="cl" value="${k}" ${p.checklist?.[k] ? 'checked' : ''}> ${esc(l)}</label>`).join('');
   };
@@ -518,12 +622,29 @@ async function viewPermitForm(id, query) {
   // Laitteen valinta täyttää osaston (jos laitteelle on määritetty osasto)
   $('#peq').onchange = () => { const d = eqDept(eqs, $('#peq').value); if (d && $('#pdept')) $('#pdept').value = d; };
   const toggleNet = () => { const s = $('#netsel'); if (s) s.style.display = $('#reqnet').checked ? '' : 'none'; };
-  $('#ptype').onchange = renderChecklist; $('#pplant').onchange = loadEq; $('#reqnet').onchange = toggleNet;
+  $('#pplant').onchange = loadEq; $('#reqnet').onchange = toggleNet;
+  // Korkean riskin työn rasti avaa lisäosan; riskiksi merkitty rivi avaa lisätietokentän
+  $('#pform')?.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.dataset.addonToggle) { const box = $(`[data-addon="${t.dataset.addonToggle}"]`); box.hidden = !t.checked; if (t.checked) box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    if (t.dataset.detailToggle) { const d = $(`[data-detail-for="${t.dataset.detailToggle}"]`); d.hidden = !t.checked; if (t.checked) d.focus(); }
+    if (t.type === 'radio') {
+      const n = $(`[data-note-for="${t.name}"]`); if (n) n.hidden = t.value !== n.dataset.noteOn;
+      $$(`[data-show-if="${t.name}"]`).forEach((sec) => { sec.hidden = t.value !== sec.dataset.showVal; });
+    }
+  });
+  $('#pform')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-quick]');
+    if (!b) return;
+    const sec = $(`[data-section="${b.dataset.quick}"]`);
+    const names = new Set($$('input[type=radio]', sec).map((r) => r.name));
+    names.forEach((n) => { if (!$(`input[name="${n}"]:checked`, sec)) { const r = $(`input[name="${n}"][value="${b.dataset.quickVal}"]`, sec); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); } });
+  });
   renderChecklist(); loadEq(); toggleNet();
   const collect = async () => {
     const f = formData($('#pf'));
-    f.checklist = Object.fromEntries($$('.cl').map((c) => [c.value, c.checked]));
-    f.checklist.notes = $('#clnotes').value;
+    if (v2) f.checklist = { v: 2, f: collectForm($('#pform')) };
+    else { f.checklist = Object.fromEntries($$('.cl').map((c) => [c.value, c.checked])); f.checklist.notes = $('#clnotes').value; delete f.type; }
     f.workers = (f.workers || []).map(Number);
     if (!f.requires_net) f.net_id = '';
     if (f.net_id === 'new') {
@@ -549,12 +670,30 @@ async function viewPermitForm(id, query) {
   });
 }
 
+/** Työluvan lomake ja lisäosat luettavana. Tulostuu samaan A4-tulosteeseen. */
+function permitFormView(p, f) {
+  return `<div class="panel pform-view"><h2>Työkohteen vaaranarviointi</h2><div class="fgrid">${PF().base.sections.map((sec) => formSectionShort(sec, f)).join('')}</div></div>
+    ${addonDefs(p).map((a) => `<div class="panel pform-view addon-view"><h2>${a.icon} ${esc(a.label)}</h2><div class="fgrid">${a.sections.map((sec) => formSectionShort(sec, f)).join('')}</div></div>`).join('')}`;
+}
+/** Tulosteen kuittausrivit paperille (näkyy vain tulosteessa). */
+function permitPrintSigns(p) {
+  const line = '<span class="signline"></span>';
+  return `<div class="panel printonly print-signs"><h3>Kuittaukset</h3><table class="ftable"><tbody>
+    <tr><td>Työluvan antaja</td><td>${p.approved_by_name ? `${esc(p.approved_by_name)}, ${fmt(p.approved_at)}` : ''}</td><td>${line}</td></tr>
+    ${p.workers.map((w) => `<tr><td>Työn suorittaja: lupa käyty läpi</td><td>${esc(w.name)}</td><td>${line}</td></tr>`).join('')}
+    <tr><td>Työkohteen luovutus (valmis, siivottu, testattu)</td><td>Pvm ja klo</td><td>${line}</td></tr>
+    <tr><td>Työkohteen vastaanotto</td><td>Pvm ja klo</td><td>${line}</td></tr>
+  </tbody></table><p class="small">Hätänumero 112. Tulostettu ${fmt(new Date().toISOString())}.</p></div>`;
+}
+
 async function viewPermit(id, _, soft) {
   const p = await api(`api/permits/${id}`);
   const editable = ['draft', 'waiting_net', 'template'].includes(p.status) && (isManager() || (isContractorAdmin() && p.contractor_id === ME.org.id));
   const expired = p.status === 'approved' && new Date(p.valid_to) < new Date();
   const cl = CHECKLISTS[p.type];
-  (soft ? keepScroll : main)(`${backBtn('#/permits')}<div class="topbar"><h1>${PERMIT_ICON[p.type]} ${esc(p.number || p.template_name || '')} ${esc(p.title)}</h1>${permitStatusTag(p)}</div>
+  const fv = p.checklist?.v === 2 ? p.checklist.f || {} : null;
+  (soft ? keepScroll : main)(`${backBtn('#/permits')}<div class="print-head printonly">${LOGO}<span>Työlupa ${esc(p.number || '')}</span></div>
+    <div class="topbar"><h1>${permitIcons(p)} ${esc(p.number || p.template_name || '')} ${esc(p.title)}</h1>${permitStatusTag(p)}</div>
     ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä työtä ole kuitattu valmiiksi.</b> Kuittaa työ valmiiksi tai jatka voimassaoloa.</div>` : ''}
     ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkupyynnön.</b> Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.</div>` : ''}
     ${p.blockers.length ? `<div class="alert ${p.status === 'waiting_net' ? 'warn' : 'info'}"><b>${p.status === 'waiting_net' ? 'Työlupa odottaa NET-tilaa.' : 'Ennen myöntämistä:'}</b><ul>${p.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
@@ -570,7 +709,7 @@ async function viewPermit(id, _, soft) {
     </div>
     <div class="grid cols-2">
       <div class="panel"><h3>Tiedot</h3><dl class="kv">
-        <dt>Lupatyyppi</dt><dd>${esc(PERMIT_TYPES[p.type])}</dd>
+        <dt>Lupa</dt><dd>${esc(permitTypeLabel(p))}</dd>
         <dt>Tilaaja</dt><dd>${esc(p.customer_name)}</dd>
         <dt>Työnsuorittaja</dt><dd>${esc(p.contractor_name || 'Oma henkilöstö')}</dd>
         <dt>Työnumero</dt><dd>${esc(p.work_number || '–')}${p.work_number && (isCustomer() || isContractorAdmin()) ? ` <span class="muted small">(${fmtH(p.hours_total)} h kirjattu)</span>` : ''}</dd>
@@ -587,9 +726,11 @@ async function viewPermit(id, _, soft) {
     ? (p.net ? `<div class="net-banner ${p.net.status}">🔒 ${esc(NET_STATUS[p.net.status][0])}</div><a href="#/nets/${p.net.id}">${esc(p.net.number)} ${esc(p.net.title)}</a>` : '<div class="alert warn">NET vaaditaan, mutta kaavaketta ei ole vielä liitetty.</div>')
     : '<p class="muted">Työ ei vaadi NET-tilaa.</p>'}</div>
         <div class="panel"><h3>Työntekijät</h3>${p.workers.length ? `<ul>${p.workers.map((w) => `<li>${esc(w.name)} <span class="muted small">${esc(w.org_name)}${w.phone ? ' · ' + esc(w.phone) : ''}</span></li>`).join('')}</ul>` : '<p class="muted">Ei työntekijöitä.</p>'}</div>
-        <div class="panel"><h3>Tarkistuslista</h3>${Object.entries(cl).map(([k, l]) => `<div>${p.checklist[k] ? '✅' : '⬜'} ${esc(l)}</div>`).join('')}${p.checklist.notes ? `<p class="small">${esc(p.checklist.notes)}</p>` : ''}</div>
+        ${fv ? '' : `<div class="panel"><h3>Tarkistuslista</h3>${Object.entries(cl).map(([k, l]) => `<div>${p.checklist[k] ? '✅' : '⬜'} ${esc(l)}</div>`).join('')}${p.checklist.notes ? `<p class="small">${esc(p.checklist.notes)}</p>` : ''}</div>`}
       </div>
-    </div>`);
+    </div>
+    ${fv ? permitFormView(p, fv) : ''}
+    ${permitPrintSigns(p)}`);
   const reload = () => viewPermit(id, {}, true);
   $('#approve')?.addEventListener('click', async () => { if (await act(() => api(`api/permits/${id}/approve`, { method: 'POST' }), 'Työlupa myönnetty')) reload(); });
   $('#complete')?.addEventListener('click', async () => { if (confirm('Kuitataanko työ valmiiksi? Työalue on siivottu ja työ on päättynyt.') && await act(() => api(`api/permits/${id}/complete`, { method: 'POST' }), 'Työ kuitattu valmiiksi')) reload(); });

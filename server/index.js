@@ -7,6 +7,7 @@ const fs = require('fs');
 const { q, DATA_DIR } = require('./db');
 const S = require('./services');
 const NK = require('./net-kinds');
+const PF = require('./permit-forms');
 const { nowIso, notify, orgUsers, audit, emit, RuleError } = S;
 
 const app = express();
@@ -210,7 +211,7 @@ app.get('/api/me', auth, (req, res) => {
   const unread = q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, req.user.id).n;
   const prefs = userPrefs(req.user);
   const departments = q.all(`SELECT id,name FROM departments WHERE org_id=? ORDER BY name`, isCustomer(req.user) ? org.id : 0);
-  res.json({ user: { ...publicUser(req.user), prefs }, org, departments, unread, vapidKey: S.VAPID.publicKey, dev: DEV_MODE, net_kinds: NK.catalog() });
+  res.json({ user: { ...publicUser(req.user), prefs }, org, departments, unread, vapidKey: S.VAPID.publicKey, dev: DEV_MODE, net_kinds: NK.catalog(), permit_forms: PF.catalog() });
 });
 // Omat näkymäasetukset (osastovalinta)
 app.put('/api/me/prefs', auth, (req, res) => {
@@ -1122,6 +1123,7 @@ function permitDetails(p) {
   return {
     ...p,
     checklist: JSON.parse(p.checklist || '{}'),
+    addons: PF.addonsOf(p.checklist),
     plant_name: p.plant_id ? q.get(`SELECT name FROM plants WHERE id=?`, p.plant_id)?.name : null,
     department_name: p.department_id ? q.get(`SELECT name FROM departments WHERE id=?`, p.department_id)?.name : null,
     equipment: p.equipment_id ? q.get(`SELECT id,position,name FROM equipment WHERE id=?`, p.equipment_id) : null,
@@ -1161,7 +1163,8 @@ api.get('/permits', wrap((req, res) => {
   else if (st === 'open') where.push(`p.status IN ('draft','waiting_net','approved')`);
   else if (st) { where.push('p.status=?'); p.push(st); }
   else where.push(`p.status!='template'`);
-  if (req.query.type) { where.push('p.type=?'); p.push(req.query.type); }
+  // Erikoisluvat ovat työluvan lisäosia: tyyppisuodatin löytää myös työluvat, joihin lisäosa on liitetty
+  if (req.query.type) { where.push(`(p.type=? OR p.checklist LIKE ?)`); p.push(req.query.type, `%"hr.${req.query.type}":true%`); }
   if (req.query.q) { where.push('(p.title LIKE ? OR p.number LIKE ? OR p.work_number LIKE ?)'); p.push(...Array(3).fill(`%${req.query.q}%`)); }
   const df = st === 'templates' ? null : deptFilter(req, 'p.department_id');
   if (df) where.push(df);
@@ -1170,7 +1173,7 @@ api.get('/permits', wrap((req, res) => {
       FROM permits p LEFT JOIN plants pl ON pl.id=p.plant_id LEFT JOIN orgs o ON o.id=p.contractor_id LEFT JOIN net_forms n ON n.id=p.net_id
       LEFT JOIN departments d ON d.id=p.department_id
       WHERE ${where.join(' AND ')} ORDER BY CASE p.status WHEN 'approved' THEN 0 WHEN 'waiting_net' THEN 1 WHEN 'draft' THEN 2 ELSE 3 END, p.valid_to LIMIT 500`, ...p);
-  res.json(rows.map((r) => ({ ...r, checklist: undefined })));
+  res.json(rows.map((r) => ({ ...r, addons: PF.addonsOf(r.checklist), checklist: undefined })));
 }));
 const PERMIT_FIELDS = ['plant_id', 'equipment_id', 'department_id', 'contractor_id', 'type', 'work_number', 'title', 'description', 'location', 'valid_from', 'valid_to', 'requires_net', 'net_id', 'checklist', 'template_name'];
 function cleanPermitInput(user, b) {
@@ -1197,6 +1200,8 @@ api.post('/permits', need((u) => isCustomer(u) || u.role === 'contractor_admin')
     if (!t) fail('Pohjaa ei löytynyt', 404);
     data = Object.fromEntries(PERMIT_FIELDS.map((k) => [k, t[k]]));
     data.template_name = null; data.valid_from = null; data.valid_to = null; data.net_id = null;
+    // Vanha erillinen erikoislupapohja: uusi lupa tehdään työlupana, jossa pohjan erikoistyö on lisäosana
+    if (data.type !== 'general') { data.checklist = JSON.stringify({ v: 2, f: { [`hr.${data.type}`]: true } }); data.type = 'general'; }
     if (!isCustomer(u)) data.contractor_id = u.org_id;
     orgId = t.org_id;
   } else {
@@ -1207,6 +1212,8 @@ api.post('/permits', need((u) => isCustomer(u) || u.role === 'contractor_admin')
     }
     data = cleanPermitInput(isCustomer(u) ? u : { ...u, org_id: orgId, role: 'admin' }, req.body);
     if (!data.title || !data.type) fail('Otsikko ja lupatyyppi vaaditaan');
+    // Erikoislupaa (tulityö, säiliö, kaivu) ei tehdä ilman työlupaa: se liitetään työluvan lisäosaksi
+    if (data.type !== 'general') fail('Erikoislupa tehdään työluvan lisäosana: valitse työluvalla Korkean riskin työt -kohdasta');
   }
   const asTemplate = !!req.body.as_template;
   const id = q.tx(() => {
@@ -1233,6 +1240,7 @@ api.put('/permits/:id', wrap((req, res) => {
   if (!editable) fail('Myönnettyä työlupaa ei voi muokata. Käytä jatkamista tai kuittausta.');
   const data = cleanPermitInput({ ...u, org_id: p.org_id, role: 'admin' }, req.body);
   if (u.role === 'contractor_admin') delete data.contractor_id;
+  if (data.type && data.type !== p.type) fail('Lupatyyppiä ei voi vaihtaa. Erikoistyöt lisätään työluvan lisäosina.');
   q.tx(() => {
     const cols = Object.keys(data);
     if (cols.length) q.run(`UPDATE permits SET ${cols.map((c) => `${c}=?`).join(',')} WHERE id=?`, ...cols.map((k) => data[k]), p.id);
@@ -1461,13 +1469,13 @@ function boardData(org) {
   const s = S.orgSettings(org.id);
   const soon = new Date(Date.now() + s.expiryWarnMinutes * 60000).toISOString();
   const now = nowIso();
-  const permits = q.all(`SELECT p.id,p.number,p.type,p.title,p.location,p.valid_from,p.valid_to,p.status,p.requires_net,
+  const permits = q.all(`SELECT p.id,p.number,p.type,p.checklist,p.title,p.location,p.valid_from,p.valid_to,p.status,p.requires_net,
       pl.name plant_name, o.name contractor_name, n.number net_number, n.status net_status, e.position eq_position,
       (SELECT GROUP_CONCAT(u.name, ', ') FROM permit_workers w JOIN users u ON u.id=w.user_id WHERE w.permit_id=p.id) workers
       FROM permits p LEFT JOIN plants pl ON pl.id=p.plant_id LEFT JOIN orgs o ON o.id=p.contractor_id
       LEFT JOIN net_forms n ON n.id=p.net_id LEFT JOIN equipment e ON e.id=p.equipment_id
       WHERE p.org_id=? AND p.status IN ('approved','waiting_net') ORDER BY p.status, p.valid_to`, org.id)
-    .map((p) => ({ ...p, expired: p.status === 'approved' && p.valid_to < now, expiring: p.status === 'approved' && p.valid_to >= now && p.valid_to <= soon }));
+    .map((p) => ({ ...p, checklist: undefined, addons: PF.addonsOf(p.checklist).map((a) => PF.ADDONS[a].icon + ' ' + PF.ADDONS[a].label), expired: p.status === 'approved' && p.valid_to < now, expiring: p.status === 'approved' && p.valid_to >= now && p.valid_to <= soon }));
   const nets = q.all(`SELECT n.id,n.number,n.title,n.status,pl.name plant_name,
       (SELECT COUNT(*) FROM net_points WHERE net_id=n.id) total,
       (SELECT COUNT(*) FROM net_points WHERE net_id=n.id AND status IN ('isolated','verified')) locked

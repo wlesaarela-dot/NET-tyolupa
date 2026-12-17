@@ -38,7 +38,7 @@
   </div>
 </div>
 <script>
-const TYPES = { general: '🛠 Yleinen', hot: '🔥 Tulityö', tank: '🛢 Säiliötyö', excavation: '⛏ Kaivuutyö' };
+const TYPES = { general: '🛠 Työlupa', hot: '🔥 Tulityö', tank: '🛢 Säiliötyö', excavation: '⛏ Kaivuutyö' };
 const NETS = { isolating: ['Lukitus käynnissä', 'warn'], ready: ['NET-tila voimassa', 'ok'], release_requested: ['Purkupyyntö', 'danger'], releasing: ['Purku käynnissä', 'danger'] };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const t = (iso) => iso ? new Date(iso).toLocaleString('fi-FI', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–';
@@ -60,7 +60,7 @@ async function load() {
   document.getElementById('permits').innerHTML = d.permits.map((p) => {
     const cls = p.status === 'waiting_net' ? 'waiting' : p.expired ? 'expired' : p.expiring ? 'expiring' : '';
     return `<div class="bc ${cls}">
-      <div class="m">${TYPES[p.type]} · ${esc(p.number)}${p.eq_position ? ' · ' + esc(p.eq_position) : ''}</div>
+      <div class="m">${TYPES[p.type]}${(p.addons || []).map((a) => ' + ' + esc(a)).join('')} · ${esc(p.number)}${p.eq_position ? ' · ' + esc(p.eq_position) : ''}</div>
       <div class="t">${esc(p.title)}</div>
       <div class="m">${esc(p.plant_name || '')}${p.location ? ' · ' + esc(p.location) : ''}</div>
       <div>👷 ${esc(p.workers || '–')}${p.contractor_name ? ` <span class="m">(${esc(p.contractor_name)})</span>` : ''}</div>
