@@ -681,8 +681,7 @@ function permitPrintSigns(p) {
   return `<div class="panel printonly print-signs"><h3>Kuittaukset</h3><table class="ftable"><tbody>
     <tr><td>Työluvan antaja</td><td>${p.approved_by_name ? `${esc(p.approved_by_name)}, ${fmt(p.approved_at)}` : ''}</td><td>${line}</td></tr>
     ${p.workers.map((w) => `<tr><td>Työn suorittaja: lupa käyty läpi</td><td>${esc(w.name)}</td><td>${line}</td></tr>`).join('')}
-    <tr><td>Työkohteen luovutus (valmis, siivottu, testattu)</td><td>Pvm ja klo</td><td>${line}</td></tr>
-    <tr><td>Työkohteen vastaanotto</td><td>Pvm ja klo</td><td>${line}</td></tr>
+    <tr><td>Työ valmis: työkohde siivottu ja testattu</td><td>${p.completed_by_name ? `${esc(p.completed_by_name)}, ${fmt(p.completed_at)}` : 'Pvm ja klo'}</td><td>${line}</td></tr>
   </tbody></table><p class="small">Hätänumero 112. Tulostettu ${fmt(new Date().toISOString())}.</p></div>`;
 }
 
