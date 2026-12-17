@@ -1,0 +1,61 @@
+# Automaattinen julkaisu: jokainen muutos main-haaraan testataan ja julkaistaan
+# (Cloud Run + Firebase Hosting). Kertaluonteinen valmistelu: deploy/setup-github.sh
+name: Julkaisu
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+# Yksi julkaisu kerrallaan; uusin muutos julkaistaan aina viimeisenä.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write   # avaimeton kirjautuminen Google Cloudiin
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Testit
+        run: npm ci && npm test
+
+      - name: Tarkista asetus
+        env:
+          WIF: ${{ vars.GCP_WIF_PROVIDER }}
+        run: |
+          if [ -z "$WIF" ]; then
+            echo "::error::GitHub-muuttuja GCP_WIF_PROVIDER puuttuu. Aja Cloud Shellissä: bash deploy/setup-github.sh ja seuraa sen ohjetta."
+            exit 1
+          fi
+
+      - name: Kirjaudu Google Cloudiin
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: github-deploy@net-tyolupa.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Hae asetukset (kehitystila, pääsykoodi ym.)
+        run: |
+          gcloud secrets versions access latest --secret=tyolupa-deploy-config --project=net-tyolupa > deploy/config.sh
+          # Repo on julkinen: piilotetaan arvot lokeista.
+          ( source deploy/config.sh
+            [ -n "${DEV_ACCESS_CODE:-}" ] && echo "::add-mask::$DEV_ACCESS_CODE"
+            [ -n "${VAPID_SUBJECT:-}" ] && echo "::add-mask::$VAPID_SUBJECT"
+            echo "::add-mask::$(gcloud secrets versions access latest --secret=tyolupa-cron-secret --project=net-tyolupa)" )
+
+      - name: Julkaise
+        run: bash deploy/deploy.sh
