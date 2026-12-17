@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS net_forms (
   title TEXT NOT NULL,
   description TEXT,
   status TEXT NOT NULL DEFAULT 'draft'
-    CHECK (status IN ('draft','isolating','ready','release_requested','releasing','released','template')),
+    CHECK (status IN ('draft','scheduled','isolating','ready','release_requested','releasing','released','template')),
   sent_by INTEGER REFERENCES users(id),  -- lähetetty kentälle lukittavaksi
   sent_at TEXT,
   template_name TEXT,
@@ -259,6 +259,13 @@ addColumn('equipment', 'department_id', 'INTEGER REFERENCES departments(id) ON D
 addColumn('permits', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');
 addColumn('net_forms', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');
 addColumn('users', 'prefs', "TEXT NOT NULL DEFAULT '{}'");
+// NET-tilan aikataulu: suunniteltu lukitus (alku) ja purku (loppu). Aikataulutettu lista ('scheduled')
+// siirtyy operaattorien tabletille automaattisesti asetetun ajan (netSendLeadMinutes) ennen alkua.
+addColumn('net_forms', 'planned_start', 'TEXT');
+addColumn('net_forms', 'planned_end', 'TEXT');
+addColumn('net_forms', 'scheduled_by', 'INTEGER REFERENCES users(id)');
+addColumn('net_forms', 'scheduled_at', 'TEXT');
+addColumn('net_forms', 'end_warned', 'INTEGER NOT NULL DEFAULT 0'); // muistutus ohitetusta purkuajasta lähetetty
 // Uusi rooli 'engineer' (tuotannon insinööri): SQLite ei osaa muuttaa CHECK-ehtoa, joten
 // users-taulu rakennetaan uudelleen (SQLiten ohjeen mukainen 12 askeleen menettely).
 {
@@ -270,6 +277,21 @@ addColumn('users', 'prefs', "TEXT NOT NULL DEFAULT '{}'");
       db.exec(sql.replace(/CREATE TABLE (IF NOT EXISTS )?"?users"?/, 'CREATE TABLE users_new')
         .replace("CHECK (role IN ('admin','supervisor',", "CHECK (role IN ('admin','supervisor','engineer',"));
       db.exec(`INSERT INTO users_new SELECT * FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users;`);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; } finally { db.exec('PRAGMA foreign_keys = ON'); }
+  }
+}
+// Uusi NET-tila 'scheduled' (aikataulutettu): net_forms rakennetaan uudelleen samalla menettelyllä.
+// Viittaukset (net_points, net_files, permits) osoittavat nimeen net_forms, joten ne säilyvät.
+{
+  const sql = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='net_forms'`).get()?.sql || '';
+  if (!sql.includes("'scheduled'")) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      db.exec('BEGIN');
+      db.exec(sql.replace(/CREATE TABLE (IF NOT EXISTS )?"?net_forms"?/, 'CREATE TABLE net_forms_new')
+        .replace("CHECK (status IN ('draft',", "CHECK (status IN ('draft','scheduled',"));
+      db.exec(`INSERT INTO net_forms_new SELECT * FROM net_forms; DROP TABLE net_forms; ALTER TABLE net_forms_new RENAME TO net_forms;`);
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; } finally { db.exec('PRAGMA foreign_keys = ON'); }
   }
