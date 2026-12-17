@@ -139,6 +139,11 @@ input[type=checkbox], input[type=radio] { width: auto; accent-color: var(--accen
 .point { display: grid; grid-template-columns: 3rem 1fr auto; gap: .8rem; align-items: center; background: var(--panel); border: 1px solid var(--border); border-left: 6px solid var(--muted); border-radius: 3px; padding: .8rem 1rem; }
 .point .no { font-size: 1.4rem; font-weight: 800; color: var(--muted); text-align: center; }
 .point .what { font-weight: 600; font-size: 1.05rem; }
+.point .lockbig { float: right; margin: 0 0 .35rem .8rem; padding: .15rem .6rem; font: 800 1.6rem/1.15 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .02em; color: var(--muted); border: 2px dashed currentColor; border-radius: 3px; white-space: nowrap; }
+.point.st-isolated .lockbig { color: var(--warn); border-style: solid; }
+.point.st-verified .lockbig { color: var(--ok); border-style: solid; }
+.point.st-removed .lockbig { color: var(--info); border-style: solid; text-decoration: line-through; }
+@media (max-width: 700px) { .point .lockbig { font-size: 1.35rem; } }
 .point .meta { color: var(--muted); font-size: .85rem; }
 .point.st-isolated { border-left-color: var(--warn); }
 .point.st-verified { border-left-color: var(--ok); }

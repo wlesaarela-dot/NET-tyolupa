@@ -782,7 +782,7 @@ async function viewNet(id, _, soft) {
         ${n.points.some((p) => p.manual_valve) ? `<p class="muted small">🖐 Käsiventtiileistä otetaan todistuskuva: ${n.photo_policy === 'required' ? '<b>pakollinen</b>' : '<b>vahva suositus</b>'} (pääkäyttäjän asetus).</p>` : ''}
         <div class="points" id="pointList">${n.points.map((pt, i) => `<div class="point st-${pt.status}" data-g="${groupOf(pt)}">
           <div class="no">${i + 1}</div>
-          <div><div class="what">${esc(pt.point)}</div>
+          <div><div class="what">${pt.lock_no ? `<span class="lockbig" title="Lukon tunnus: ${esc(POINT_STATUS[pt.status][0])}">🔒 ${esc(pt.lock_no)}</span>` : ''}${esc(pt.point)}</div>
             <div class="meta">${kindTag(pt)} <b class="target">${esc(pointTarget(pt))}</b></div>
             <div class="meta">${pt.eq_position ? `${esc(pt.eq_position)} ${esc(pt.eq_name)} · ` : ''}${esc(pt.energy_type)}${kindOf(pt) && !kindOf(pt).free ? '' : ` · ${esc(pt.method)}`}${lockLabel(pt)}
               ${pt.manual_valve ? tag('🖐 Käsiventtiili', 'info') : ''} ${pt.photo_skipped ? tag('Kuitattu ilman todistuskuvaa', 'danger') : ''}</div>
