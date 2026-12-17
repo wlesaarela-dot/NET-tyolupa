@@ -88,11 +88,13 @@ function nextNumber(table, orgId, prefix) {
 
 // ---------- Asetukset ----------
 // netPhotoPolicy: käsiventtiilin todistuskuva 'required' (pakollinen) tai 'recommended' (vahva suositus)
-const DEFAULT_SETTINGS = { requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required' };
+// lockNoPolicy: lukon numero 'required' (pakollinen kuitattaessa) tai 'optional'
+const DEFAULT_SETTINGS = { requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required', lockNoPolicy: 'required' };
 function orgSettings(orgId) {
   const row = q.get(`SELECT settings FROM orgs WHERE id=?`, orgId);
   const s = { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.settings || '{}') : {}) };
   if (!['required', 'recommended'].includes(s.netPhotoPolicy)) s.netPhotoPolicy = DEFAULT_SETTINGS.netPhotoPolicy;
+  if (!['required', 'optional'].includes(s.lockNoPolicy)) s.lockNoPolicy = DEFAULT_SETTINGS.lockNoPolicy;
   return s;
 }
 
