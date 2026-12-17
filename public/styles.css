@@ -155,6 +155,7 @@ input[type=checkbox], input[type=radio] { width: auto; accent-color: var(--accen
 .net-banner { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.2rem; border-radius: 3px; margin-bottom: 1rem; font-weight: 700; font-size: 1.1rem; border: 2px solid; }
 .net-banner.ready { border-color: var(--ok); color: var(--ok); }
 .net-banner.isolating, .net-banner.draft { border-color: var(--warn); color: var(--warn); }
+.net-banner.scheduled { border-color: var(--violet); color: var(--violet); }
 .net-banner.release_requested, .net-banner.releasing { border-color: var(--danger); color: var(--danger); }
 .net-banner.released { border-color: var(--info); color: var(--info); }
 
@@ -339,3 +340,21 @@ table.sheet .sign { font-size: .68rem; white-space: nowrap; }
   table.sheet tr { break-inside: avoid; }
   table.sheet thead { display: table-header-group; }
 }
+
+/* NET-aikataulu */
+.sched-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; margin-bottom: 1rem; }
+.sched-bar .tabs a { flex: 0 0 auto; min-width: 5rem; }
+.sched-day { margin-bottom: 1rem; }
+.sched-day h3 { margin: .2rem 0 .4rem; text-transform: capitalize; display: flex; gap: .5rem; align-items: center; }
+.sched-day.today h3 { color: var(--accent); }
+.sched-item { display: flex; gap: 1rem; align-items: flex-start; background: var(--panel); border: 1px solid var(--border); border-left: 6px solid var(--muted); border-radius: 3px; padding: .6rem .9rem; margin-bottom: .4rem; color: var(--text); }
+.sched-item:hover { text-decoration: none; border-color: var(--accent); }
+.sched-item.st-scheduled { border-left-color: var(--violet); }
+.sched-item.st-isolating, .sched-item.st-draft { border-left-color: var(--warn); }
+.sched-item.st-ready { border-left-color: var(--ok); }
+.sched-item.st-release_requested, .sched-item.st-releasing { border-left-color: var(--danger); }
+.sched-time { min-width: 7.5rem; font-variant-numeric: tabular-nums; font-weight: 700; }
+.sched-body { flex: 1; min-width: 0; }
+.sched.week .sched-day:not(.today) .muted.small:only-of-type { margin: 0; }
+.fcard.sched { border-left-color: var(--violet); }
+@media (max-width: 620px) { .sched-item { flex-direction: column; gap: .2rem; } .sched-time { min-width: 0; } }

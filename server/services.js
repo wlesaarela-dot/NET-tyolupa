@@ -89,12 +89,16 @@ function nextNumber(table, orgId, prefix) {
 // ---------- Asetukset ----------
 // netPhotoPolicy: käsiventtiilin todistuskuva 'required' (pakollinen) tai 'recommended' (vahva suositus)
 // lockNoPolicy: lukon numero 'required' (pakollinen kuitattaessa) tai 'optional'
-const DEFAULT_SETTINGS = { requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required', lockNoPolicy: 'required' };
+// netSendLeadMinutes: aikataulutettu NET-lista siirtyy operaattorien tabletille näin monta minuuttia ennen lukituksen alkua
+const DEFAULT_SETTINGS = { requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required', lockNoPolicy: 'required', netSendLeadMinutes: 60 };
 function orgSettings(orgId) {
   const row = q.get(`SELECT settings FROM orgs WHERE id=?`, orgId);
   const s = { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.settings || '{}') : {}) };
   if (!['required', 'recommended'].includes(s.netPhotoPolicy)) s.netPhotoPolicy = DEFAULT_SETTINGS.netPhotoPolicy;
   if (!['required', 'optional'].includes(s.lockNoPolicy)) s.lockNoPolicy = DEFAULT_SETTINGS.lockNoPolicy;
+  s.netSendLeadMinutes = Number(s.netSendLeadMinutes);
+  if (!Number.isFinite(s.netSendLeadMinutes) || s.netSendLeadMinutes < 0) s.netSendLeadMinutes = DEFAULT_SETTINGS.netSendLeadMinutes;
+  s.netSendLeadMinutes = Math.min(Math.round(s.netSendLeadMinutes), 24 * 60);
   return s;
 }
 
@@ -167,6 +171,7 @@ function hourWarning(entry) {
 // ---------- Ajastettu valvonta: vanhenevat työluvat ----------
 function checkExpiries() {
   const now = new Date();
+  checkNetSchedules(now);
   const permits = q.all(`SELECT * FROM permits WHERE status='approved' AND valid_to IS NOT NULL`);
   for (const p of permits) {
     const s = orgSettings(p.org_id);
@@ -189,10 +194,102 @@ function checkExpiries() {
   }
 }
 
+// ---------- NET-tilojen aikataulu ----------
+// Kellonajat ilmoituksiin tehtaan aikavyöhykkeellä (palvelin ajaa UTC:ssä)
+const APP_TZ = process.env.APP_TZ || 'Europe/Helsinki';
+function fmtLocal(iso, withDate = true) {
+  if (!iso) return '';
+  const o = { timeZone: APP_TZ, hour: '2-digit', minute: '2-digit' };
+  try { return new Date(iso).toLocaleString('fi-FI', withDate ? { ...o, day: 'numeric', month: 'numeric' } : o); }
+  catch { return new Date(iso).toISOString().slice(0, 16).replace('T', ' '); }
+}
+/** Hetki, jolloin aikataulutettu lista lähtee kentälle. */
+function sendTime(n) {
+  if (!n.planned_start) return null;
+  return new Date(new Date(n.planned_start).getTime() - orgSettings(n.org_id).netSendLeadMinutes * 60000).toISOString();
+}
+/** Lähettää lukituslistan operaattorien tabletille (käsin tai aikataulusta). */
+function sendNetToField(n, userId, { auto = false } = {}) {
+  q.run(`UPDATE net_forms SET status='isolating', sent_by=?, sent_at=? WHERE id=?`, userId || null, nowIso(), n.id);
+  const when = n.planned_start ? ` – lukitus alkaa ${fmtLocal(n.planned_start)}` : '';
+  notify(orgUsers(n.org_id, ['operator']), { title: `Uusi lukituslista ${n.number}${when}`, body: n.title, link: `#/field/${n.id}` });
+  if (auto && n.scheduled_by)
+    notify([n.scheduled_by], { title: `${n.number} lähti kentälle aikataulun mukaan`, body: `${n.title}${when}`, link: `#/nets/${n.id}`, push: false });
+  audit(userId ? { id: userId, org_id: n.org_id } : { id: null, org_id: n.org_id }, 'net', n.id, 'send', auto ? { auto: true, planned_start: n.planned_start } : undefined);
+  const permitOrgs = q.all(`SELECT DISTINCT contractor_id FROM permits WHERE net_id=?`, n.id).map((r) => r.contractor_id);
+  emit([n.org_id, ...permitOrgs], { type: 'net', id: n.id });
+}
+/**
+ * Ajastettu valvonta: aikataulutetut listat kentälle ajallaan, muistutus kun suunniteltu purkuaika on ohitettu.
+ * Ajetaan minuutin välein ja Cloud Schedulerin tick-reitistä.
+ */
+function checkNetSchedules(now = new Date()) {
+  for (const n of q.all(`SELECT * FROM net_forms WHERE status='scheduled' AND planned_start IS NOT NULL`)) {
+    if (new Date(sendTime(n)) > now) continue;
+    if (!q.get(`SELECT id FROM net_points WHERE net_id=? LIMIT 1`, n.id)) {
+      // Tyhjää listaa ei lähetetä: palautetaan luonnokseksi ja kerrotaan aikatauluttajalle
+      q.run(`UPDATE net_forms SET status='draft' WHERE id=?`, n.id);
+      notify([n.scheduled_by, n.created_by], { title: `${n.number} ei lähtenyt kentälle`, body: `${n.title}: lukituslistassa ei ole kohtia. Lista palautettiin luonnokseksi.`, link: `#/nets/${n.id}`, level: 'danger' });
+      emit([n.org_id], { type: 'net', id: n.id });
+      continue;
+    }
+    sendNetToField(n, n.scheduled_by, { auto: true });
+  }
+  const nowS = now.toISOString();
+  for (const n of q.all(`SELECT * FROM net_forms WHERE status='ready' AND planned_end IS NOT NULL AND planned_end<=? AND end_warned=0`, nowS)) {
+    q.run(`UPDATE net_forms SET end_warned=1 WHERE id=?`, n.id);
+    notify([n.scheduled_by, n.created_by, ...orgUsers(n.org_id, ['supervisor'])], { title: `${n.number}: suunniteltu purkuaika ohitettu`,
+      body: `${n.title} oli tarkoitus purkaa ${fmtLocal(n.planned_end)}. Lähetä purkupyyntö tai päivitä aikataulu.`, link: `#/nets/${n.id}`, push: false });
+    emit([n.org_id], { type: 'net', id: n.id });
+  }
+}
+
+// Aikataulun aikaväli: alku = suunniteltu alku tai kentälle lähetys, loppu = suunniteltu purku tai purkuhetki (null = avoin)
+const ACTIVE_NET = `('scheduled','isolating','ready','release_requested','releasing')`;
+function netWindow(n) {
+  const created = n.created_at && !n.created_at.includes('T') ? n.created_at.replace(' ', 'T') + '.000Z' : n.created_at;
+  const start = n.planned_start || n.sent_at || (n.status !== 'draft' && n.status !== 'scheduled' ? created : null);
+  const end = n.released_at || n.planned_end || null;
+  return start ? { start, end } : null;
+}
+const overlaps = (a, b) => (!b.end || a.start < b.end) && (!a.end || b.start < a.end);
+const normPoint = (s) => String(s || '').trim().toLowerCase();
+/**
+ * Päällekkäiset varaukset: muut aikataulutetut tai voimassa olevat NET-tilat, joiden aika menee
+ * tämän kanssa päällekkäin ja joissa on sama lukko, sama positio tai samanniminen erotuskohta.
+ * Vain varoitus: ryhmälukitus samaan kohtaan on sallittu, mutta purkujärjestys on sovittava.
+ */
+function scheduleConflicts(net) {
+  if (['template', 'released'].includes(net.status)) return [];
+  const w = netWindow(net);
+  if (!w) return [];
+  const mine = q.all(`SELECT np.point, np.method, np.lock_no, np.equipment_id, e.position FROM net_points np LEFT JOIN equipment e ON e.id=np.equipment_id WHERE np.net_id=?`, net.id);
+  if (!mine.length) return [];
+  const out = [];
+  const others = q.all(`SELECT * FROM net_forms WHERE org_id=? AND id!=? AND status IN ${ACTIVE_NET}`, net.org_id, net.id);
+  for (const o of others) {
+    const ow = netWindow(o);
+    if (!ow || !overlaps(w, ow)) continue;
+    const theirs = q.all(`SELECT np.point, np.method, np.lock_no, np.equipment_id, e.position FROM net_points np LEFT JOIN equipment e ON e.id=np.equipment_id WHERE np.net_id=? AND np.status!='removed'`, o.id);
+    const reasons = new Set();
+    let sameLock = false;
+    for (const a of mine) for (const b of theirs) {
+      if (a.lock_no && b.lock_no && normPoint(a.lock_no) === normPoint(b.lock_no)) { reasons.add(`Lukko ${a.lock_no}`); sameLock = true; }
+      if (a.equipment_id && a.equipment_id === b.equipment_id) reasons.add(`Positio ${a.position}`);
+      // Nimellä vain kohdat ilman positiota; nimi ≠ pelkkä erotustapa (tyhjä nimi täydentyy erotustavaksi)
+      else if (!a.equipment_id && !b.equipment_id && normPoint(a.point) && normPoint(a.point) === normPoint(b.point)
+        && normPoint(a.point) !== normPoint(a.method) && (net.plant_id || 0) === (o.plant_id || 0)) reasons.add(`Kohta ${a.point}`);
+    }
+    if (reasons.size) out.push({ id: o.id, number: o.number, title: o.title, status: o.status, start: ow.start, end: ow.end, same_lock: sameLock, reasons: [...reasons] });
+  }
+  return out.sort((a, b) => (a.start < b.start ? -1 : 1));
+}
+
 const randomCode = (n = 8) => crypto.randomBytes(n).toString('base64url').replace(/[-_]/g, '').slice(0, n).toUpperCase();
 
 module.exports = {
   nowIso, VAPID, notify, openStream, orgUsers, audit, emit, addClient, nextNumber, PERMIT_PREFIX,
   orgSettings, DEFAULT_SETTINGS, RuleError, approvalBlockers, releaseBlockers, workersMissingSitePermit,
   validSitePermit, hourWarning, checkExpiries, randomCode,
+  checkNetSchedules, sendNetToField, sendTime, scheduleConflicts, netWindow, fmtLocal,
 };

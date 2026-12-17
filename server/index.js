@@ -634,7 +634,10 @@ function netDetails(n) {
     department_name: n.department_id ? q.get(`SELECT name FROM departments WHERE id=?`, n.department_id)?.name : null,
     eq_position: eq?.position || null, eq_name: eq?.name || null,
     created_by_name: users(n.created_by), ready_by_name: users(n.ready_by), released_by_name: users(n.released_by),
-    release_requested_by_name: users(n.release_requested_by), sent_by_name: users(n.sent_by),
+    release_requested_by_name: users(n.release_requested_by), sent_by_name: users(n.sent_by), scheduled_by_name: users(n.scheduled_by),
+    send_time: n.status === 'scheduled' ? S.sendTime(n) : null,
+    send_lead_minutes: S.orgSettings(n.org_id).netSendLeadMinutes,
+    conflicts: S.scheduleConflicts(n),
     photo_policy: S.orgSettings(n.org_id).netPhotoPolicy,
     lock_policy: S.orgSettings(n.org_id).lockNoPolicy,
     points,
@@ -659,6 +662,8 @@ api.get('/nets', wrap((req, res) => {
   if (req.query.status === 'templates') where.push(`n.status='template'`);
   // Operaattorin kenttälista: kentälle lähetetyt lukittavat ja purettavat
   else if (req.query.status === 'field') where.push(`(n.status='isolating' OR n.status IN ('release_requested','releasing'))`);
+  // Tabletin "Tulossa": aikataulutetut listat seuraavan vuorokauden ajalta
+  else if (req.query.status === 'upcoming') { where.push(`n.status='scheduled' AND n.planned_start<=?`); p.push(new Date(Date.now() + 24 * 3600000).toISOString()); }
   else if (req.query.status === 'open') where.push(`n.status NOT IN ('released','template')`);
   else if (req.query.status) { where.push('n.status=?'); p.push(req.query.status); }
   else where.push(`n.status!='template'`);
@@ -671,7 +676,7 @@ api.get('/nets', wrap((req, res) => {
       (SELECT COUNT(*) FROM net_points WHERE net_id=n.id AND status='verified') points_verified,
       (SELECT COUNT(*) FROM permits WHERE net_id=n.id AND status NOT IN ('completed','cancelled','template')) open_permits
       FROM net_forms n LEFT JOIN plants pl ON pl.id=n.plant_id LEFT JOIN equipment eq ON eq.id=n.equipment_id LEFT JOIN departments d ON d.id=n.department_id
-      WHERE ${where.join(' AND ')} ORDER BY n.created_at DESC LIMIT 500`, ...p));
+      WHERE ${where.join(' AND ')} ORDER BY ${req.query.status === 'scheduled' || req.query.status === 'upcoming' ? 'n.planned_start' : 'n.created_at DESC'} LIMIT 500`, ...p));
 }));
 // Kopioi NET-lukituslistan kohtineen (pohjasta, aiemmasta listasta tai pohjaksi). Kohdat alkavat aina tilasta 'odottaa'.
 function copyNet(src, user, asTemplate, templateName, over = {}) {
@@ -745,10 +750,31 @@ api.get('/nets/library', need(isCustomer), wrap((req, res) => {
   }
   res.json(nets);
 }));
+// Aikataulu (päivä/viikko): NET-tilat, joiden suunniteltu tai toteutunut aika osuu väliin [from, to)
+api.get('/nets/schedule', need(isCustomer), wrap((req, res) => {
+  const from = parseTime(req.query.from, 'Alku') || new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
+  const to = parseTime(req.query.to, 'Loppu') || new Date(new Date(from).getTime() + 7 * 86400000).toISOString();
+  if (new Date(to) - new Date(from) > 62 * 86400000) fail('Liian pitkä aikaväli');
+  const where = [`n.org_id=?`, `n.status NOT IN ('template')`, `COALESCE(n.planned_start, n.sent_at) IS NOT NULL`,
+    `COALESCE(n.planned_start, n.sent_at) < ?`, `(COALESCE(n.released_at, n.planned_end) IS NULL OR COALESCE(n.released_at, n.planned_end) >= ?)`,
+    // Avoin loppu: purettu lista ilman suunniteltua loppua ei näy enää myöhemmillä päivillä
+    `NOT (n.status='released' AND n.released_at < ?)`];
+  const p = [req.user.org_id, to, from, from];
+  const df = deptFilter(req, 'n.department_id');
+  if (df) where.push(df);
+  const list = q.all(`SELECT n.*, pl.name plant_name, d.name department_name, eq.position eq_position, eq.name eq_name, us.name scheduled_by_name,
+      (SELECT COUNT(*) FROM net_points WHERE net_id=n.id) points_total,
+      (SELECT COUNT(*) FROM net_points WHERE net_id=n.id AND status='verified') points_verified
+      FROM net_forms n LEFT JOIN plants pl ON pl.id=n.plant_id LEFT JOIN equipment eq ON eq.id=n.equipment_id
+      LEFT JOIN departments d ON d.id=n.department_id LEFT JOIN users us ON us.id=n.scheduled_by
+      WHERE ${where.join(' AND ')} ORDER BY COALESCE(n.planned_start, n.sent_at) LIMIT 500`, ...p);
+  res.json(list.map((n) => ({ ...n, ...S.netWindow(n), send_time: n.status === 'scheduled' ? S.sendTime(n) : null,
+    conflicts: S.scheduleConflicts(n).map((c) => ({ id: c.id, number: c.number, same_lock: c.same_lock, reasons: c.reasons })) })));
+}));
 api.get('/nets/:id', wrap((req, res) => res.json(netDetails(loadNet(req)))));
 api.put('/nets/:id', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
-  if (!['draft', 'isolating', 'template'].includes(n.status)) fail('Valmiiksi merkittyä NET-kaavaketta ei voi muokata');
+  if (!['draft', 'scheduled', 'isolating', 'template'].includes(n.status)) fail('Valmiiksi merkittyä NET-kaavaketta ei voi muokata');
   const b = req.body;
   let eqId = n.equipment_id, plantId = b.plant_id ?? n.plant_id;
   if ('equipment_id' in b) {
@@ -767,7 +793,7 @@ api.put('/nets/:id', need(isPlanner), wrap((req, res) => {
 }));
 api.delete('/nets/:id', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
-  if (!['draft', 'template'].includes(n.status)) fail('Vain luonnoksen tai pohjan voi poistaa');
+  if (!['draft', 'scheduled', 'template'].includes(n.status)) fail('Vain luonnoksen, aikataulutetun listan tai pohjan voi poistaa');
   if (q.get(`SELECT id FROM permits WHERE net_id=? AND status!='template'`, n.id)) fail('NET on liitetty työlupaan');
   q.run(`UPDATE permits SET net_id=NULL WHERE net_id=?`, n.id);
   q.run(`DELETE FROM net_forms WHERE id=?`, n.id);
@@ -776,7 +802,7 @@ api.delete('/nets/:id', need(isPlanner), wrap((req, res) => {
 // Erotuskohdat (mitä pitää lukita)
 api.post('/nets/:id/points', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
-  if (!['draft', 'isolating', 'template'].includes(n.status)) fail('Valmiiksi merkittyyn NET-kaavakkeeseen ei voi lisätä kohtia');
+  if (!['draft', 'scheduled', 'isolating', 'template'].includes(n.status)) fail('Valmiiksi merkittyyn NET-kaavakkeeseen ei voi lisätä kohtia');
   const { lock_no, equipment_id, note } = req.body;
   // Lukituspisteen tyyppi (Käyttö / Sähkö / Automaatio): tyypin omat kentät tarkistetaan, erotustapa muodostetaan niistä
   let typed;
@@ -808,7 +834,7 @@ api.put('/nets/:id/points/:pid', need(isCustomer), wrap((req, res) => {
     q.run(`UPDATE net_points SET lock_uid=NULL, lock_source=? WHERE id=?`, newLock ? 'manual' : null, pt.id);
   }
   if (newLock !== undefined) b.lock_no = newLock;
-  if (['draft', 'isolating', 'template'].includes(n.status) && isPlanner(req.user)) {
+  if (['draft', 'scheduled', 'isolating', 'template'].includes(n.status) && isPlanner(req.user)) {
     if (['kind', 'setting', 'normal_pos', 'measures'].some((f) => b[f] !== undefined)) {
       let typed;
       try { typed = NK.normalize(b, { ...pt, measures: NK.parseMeasures(pt.measures) }); } catch (e) { fail(e.message); }
@@ -826,7 +852,7 @@ api.put('/nets/:id/points/:pid', need(isCustomer), wrap((req, res) => {
 }));
 api.delete('/nets/:id/points/:pid', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
-  if (!['draft', 'template'].includes(n.status) && q.get(`SELECT status FROM net_points WHERE id=?`, req.params.pid)?.status !== 'pending')
+  if (!['draft', 'scheduled', 'template'].includes(n.status) && q.get(`SELECT status FROM net_points WHERE id=?`, req.params.pid)?.status !== 'pending')
     fail('Lukittua kohtaa ei voi poistaa');
   q.run(`DELETE FROM net_points WHERE id=? AND net_id=?`, req.params.pid, n.id);
   netChanged(n);
@@ -835,7 +861,7 @@ api.delete('/nets/:id/points/:pid', need(isPlanner), wrap((req, res) => {
 // Lukitusjärjestyksen muutos: kohta ylös (-1) tai alas (+1)
 api.post('/nets/:id/points/:pid/move', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
-  if (!['draft', 'isolating', 'template'].includes(n.status)) fail('Valmiin NET-tilan järjestystä ei voi muuttaa');
+  if (!['draft', 'scheduled', 'isolating', 'template'].includes(n.status)) fail('Valmiin NET-tilan järjestystä ei voi muuttaa');
   const pts = q.all(`SELECT id, status FROM net_points WHERE net_id=? ORDER BY seq, id`, n.id);
   const i = pts.findIndex((p) => p.id === Number(req.params.pid));
   if (i < 0) fail('Kohtaa ei löytynyt', 404);
@@ -848,13 +874,48 @@ api.post('/nets/:id/points/:pid/move', need(isPlanner), wrap((req, res) => {
   res.json(netDetails(n));
 }));
 // Insinööri lähettää valmiin lukituslistan kentälle: näkyy operaattorien tabletilla
+// Aikataulutetun listan voi myös lähettää heti ("Lähetä nyt").
 api.post('/nets/:id/send', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
-  if (n.status !== 'draft') fail('Vain luonnoksen voi lähettää kentälle');
+  if (!['draft', 'scheduled'].includes(n.status)) fail('Vain luonnoksen tai aikataulutetun listan voi lähettää kentälle');
   if (!q.get(`SELECT id FROM net_points WHERE net_id=?`, n.id)) fail('Lukituslistassa ei ole kohtia');
-  q.run(`UPDATE net_forms SET status='isolating', sent_by=?, sent_at=? WHERE id=?`, req.user.id, nowIso(), n.id);
-  notify(orgUsers(n.org_id, ['operator']), { title: `Uusi lukituslista ${n.number}`, body: n.title, link: `#/field/${n.id}` });
-  audit(req.user, 'net', n.id, 'send');
+  S.sendNetToField(n, req.user.id);
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
+}));
+// Aikataulutus: suunniteltu lukituksen alku ja purku. Luonnos → 'scheduled', joka lähtee kentälle
+// automaattisesti netSendLeadMinutes ennen alkua. Käynnissä olevalle NET-tilalle päivitetään vain ajat.
+const parseTime = (v, label) => {
+  if (v === undefined || v === null || v === '') return null;
+  const d = new Date(v);
+  if (isNaN(d)) fail(`${label}: virheellinen aika`);
+  return d.toISOString();
+};
+api.post('/nets/:id/schedule', need(isPlanner), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (['template', 'released'].includes(n.status)) fail('Pohjaa tai purettua NET-tilaa ei aikatauluteta');
+  const before = ['draft', 'scheduled'].includes(n.status);
+  const start = parseTime(req.body.planned_start, 'Lukituksen alku') ?? (before ? null : n.planned_start);
+  const end = parseTime(req.body.planned_end, 'Suunniteltu purku');
+  if (before && !start) fail('Anna lukituksen suunniteltu alkuaika');
+  if (start && end && end <= start) fail('Suunnitellun purun on oltava lukituksen alun jälkeen');
+  if (before && !q.get(`SELECT id FROM net_points WHERE net_id=?`, n.id)) fail('Lisää lukituslistaan kohdat ennen aikataulutusta');
+  if (before) {
+    q.run(`UPDATE net_forms SET status='scheduled', planned_start=?, planned_end=?, scheduled_by=?, scheduled_at=?, end_warned=0 WHERE id=?`, start, end, req.user.id, nowIso(), n.id);
+    audit(req.user, 'net', n.id, n.status === 'scheduled' ? 'reschedule' : 'schedule', { planned_start: start, planned_end: end });
+    // Alku jo lähetysikkunassa: lista lähtee kentälle heti
+    S.checkNetSchedules();
+  } else {
+    q.run(`UPDATE net_forms SET planned_start=?, planned_end=?, end_warned=0 WHERE id=?`, start, end, n.id);
+    audit(req.user, 'net', n.id, 'reschedule', { planned_start: start, planned_end: end });
+  }
+  netChanged(n);
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
+}));
+api.post('/nets/:id/unschedule', need(isPlanner), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (n.status !== 'scheduled') fail('Lista ei ole aikataulutettu');
+  q.run(`UPDATE net_forms SET status='draft', scheduled_by=NULL, scheduled_at=NULL WHERE id=?`, n.id);
+  audit(req.user, 'net', n.id, 'unschedule');
   netChanged(n);
   res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
 }));
@@ -907,6 +968,7 @@ api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
   if (!['isolate', 'verify', 'complete', 'remove', 'undo'].includes(req.params.action)) fail('Tuntematon toimenpide', 404);
   const n = loadNet(req, { write: true });
   if (n.status === 'template') fail('Pohjaan ei tehdä toimenpiteitä');
+  if (n.status === 'scheduled') fail(`Lista on aikataulutettu (lukitus alkaa ${S.fmtLocal(n.planned_start)}). Se tulee lukittavaksi automaattisesti, tai insinööri voi lähettää sen heti.`);
   const pt = q.get(`SELECT * FROM net_points WHERE id=? AND net_id=?`, req.params.pid, n.id);
   if (!pt) fail('Kohtaa ei löytynyt', 404);
   const now = nowIso(), uid = req.user.id, a = req.params.action;

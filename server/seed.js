@@ -43,7 +43,7 @@ const s330 = eq('330', 'Paineilmajärjestelmä', 'Järjestelmä', null);
 // Osasto järjestelmätasolla, alalaitteet perivät
 q.run(`UPDATE equipment SET department_id=? WHERE id IN (?,?)`, dKattila, s310, s320);
 q.run(`UPDATE equipment SET department_id=? WHERE id=?`, dApu, s330);
-eq('330-K-001', 'Ilmakompressori', 'Ruuvikompressori', 'Sähkö 400 V, paineilma 8 bar', s330);
+const k001 = eq('330-K-001', 'Ilmakompressori', 'Ruuvikompressori', 'Sähkö 400 V, paineilma 8 bar', s330);
 
 const year = new Date().getFullYear();
 // NET-kirjasto: sama pumppu on erotettu aiemmin, lista on purettu ja käytettävissä pohjana
@@ -77,6 +77,19 @@ const draft = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number,
   cust, plant, t01, `NET-${year}-0003`, 'Lauhdesäiliön tarkastus', 'draft', ins).lastInsertRowid;
 insPoint(draft, 0, t01, 'Tuloventtiili 320-V-001', NK.normalize({ kind: 'kasiventtiili', setting: 'kiinni', normal_pos: 'auki' }), [null, 'pending', null, null, null, null, null, null, 0]);
 insPoint(draft, 1, t01, 'Lauhdepumpun syöttö, katkaisija F12', NK.normalize({ kind: 'katkaisija' }), [null, 'pending', null, null, null, null, null, null, 0]);
+// Aikataulu: käynnissä olevan lukituksen suunniteltu purku ja kaksi aikataulutettua listaa.
+// NET-0005 menee päällekkäin NET-0002:n kanssa samassa pumpussa (päällekkäisyysvaroitus).
+q.run(`UPDATE net_forms SET planned_start=?, planned_end=? WHERE id=?`, iso(-2), iso(6), net);
+const sched = (no, e, title, start, end, pts) => {
+  const id = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number,title,status,created_by,scheduled_by,scheduled_at,planned_start,planned_end) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    cust, plant, e, `NET-${year}-${no}`, title, 'scheduled', ins, ins, iso(-1), iso(start), iso(end)).lastInsertRowid;
+  pts.forEach(([pe, point, t], i) => insPoint(id, i, pe, point, NK.normalize(t), [null, 'pending', null, null, null, null, null, null, 0]));
+  return id;
+};
+sched('0004', k001, 'Ilmakompressorin huolto', 22, 30, [
+  [k001, 'Kompressorin turvakytkin', { kind: 'turvakytkin' }],
+  [k001, 'Paineilman ulostuloventtiili', { kind: 'kasiventtiili', setting: 'kiinni', normal_pos: 'auki' }]]);
+sched('0005', p101, 'Syöttövesipumppu 1 kytkimen tarkastus', 4, 7, [[p101, 'Moottorilähtö M1, pääkytkin Q1 (MCC-1)', { kind: 'paakytkin' }]]);
 
 const permit = q.run(`INSERT INTO permits (org_id,plant_id,equipment_id,contractor_id,number,type,work_number,title,description,location,valid_from,valid_to,requires_net,net_id,status,created_by,checklist) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   cust, plant, p101, cont, `TL-${new Date().getFullYear()}-0001`, 'general', 'WO-24017', 'Syöttövesipumpun laakerinvaihto', 'Vaihdetaan pumpun NDE- ja DE-laakerit.', 'Pumppuhalli, taso 0',
@@ -101,6 +114,7 @@ q.run(`INSERT INTO hour_entries (customer_id,contractor_id,worker_id,work_number
 // Kaikki esimerkkiluvat ja -NET-listat koskevat kattilalaitoksen laitteita
 q.run(`UPDATE permits SET department_id=? WHERE org_id=?`, dKattila, cust);
 q.run(`UPDATE net_forms SET department_id=? WHERE org_id=?`, dKattila, cust);
+q.run(`UPDATE net_forms SET department_id=? WHERE equipment_id=?`, dApu, k001);
 
 return true;
 }

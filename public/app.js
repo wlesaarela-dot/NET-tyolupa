@@ -7,6 +7,15 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (iso) => (iso ? new Date(iso).toLocaleString('fi-FI', { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–');
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('fi-FI') : '–');
+const fmtTime = (iso) => (iso ? new Date(iso).toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' }) : '');
+const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+/** Suunniteltu aikaväli lyhyesti: "ti 18.12. klo 07.00–15.00" tai yli päivän "18.12. 07.00 – 19.12. 12.00" */
+function fmtPlan(start, end) {
+  if (!start) return '–';
+  const d = (iso) => new Date(iso).toLocaleDateString('fi-FI', { weekday: 'short', day: 'numeric', month: 'numeric' });
+  if (!end) return `${d(start)} klo ${fmtTime(start)} →`;
+  return sameDay(start, end) ? `${d(start)} klo ${fmtTime(start)}–${fmtTime(end)}` : `${d(start)} ${fmtTime(start)} – ${d(end)} ${fmtTime(end)}`;
+}
 const toLocalInput = (iso) => { if (!iso) return ''; const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
 const fromLocalInput = (v) => (v ? new Date(v).toISOString() : null);
 const sel = (v, cur) => (String(v) === String(cur ?? '') ? 'selected' : '');
@@ -54,7 +63,7 @@ const tag = (label, cls) => `<span class="tag ${cls}">${esc(label)}</span>`;
 const PERMIT_TYPES = { general: 'Yleinen työlupa', hot: 'Tulityölupa', tank: 'Säiliötyölupa', excavation: 'Kaivuutyölupa' };
 const PERMIT_ICON = { general: '🛠', hot: '🔥', tank: '🛢', excavation: '⛏' };
 const PERMIT_STATUS = { draft: ['Odottaa myöntämistä', 'info'], waiting_net: ['Odottaa NET-tilaa', 'violet'], approved: ['Voimassa', 'ok'], completed: ['Kuitattu valmiiksi', 'muted'], cancelled: ['Peruttu', 'muted'], template: ['Pohja', 'muted'] };
-const NET_STATUS = { draft: ['Luonnos', 'info'], isolating: ['Lukitus käynnissä', 'warn'], ready: ['NET-tila valmis', 'ok'], release_requested: ['Purkupyyntö lähetetty', 'danger'], releasing: ['Purku käynnissä', 'danger'], released: ['Purettu', 'muted'], template: ['Pohja', 'muted'] };
+const NET_STATUS = { draft: ['Luonnos', 'info'], scheduled: ['Aikataulutettu', 'violet'], isolating: ['Lukitus käynnissä', 'warn'], ready: ['NET-tila valmis', 'ok'], release_requested: ['Purkupyyntö lähetetty', 'danger'], releasing: ['Purku käynnissä', 'danger'], released: ['Purettu', 'muted'], template: ['Pohja', 'muted'] };
 const POINT_STATUS = { pending: ['Odottaa lukitusta', 'muted'], isolated: ['Lukittu', 'warn'], verified: ['0-energia varmistettu', 'ok'], removed: ['Lukitus poistettu', 'info'] };
 const SITE_STATUS = { pending: ['Odottaa käsittelyä', 'warn'], approved: ['Hyväksytty', 'ok'], rejected: ['Hylätty', 'danger'], revoked: ['Peruttu', 'muted'] };
 const HOUR_STATUS = { submitted: ['Odottaa kuittausta', 'warn'], approved: ['Kuitattu', 'ok'], rejected: ['Hylätty', 'danger'] };
@@ -223,13 +232,13 @@ function navItems() {
   const items = [['#/', '🏠', 'Etusivu']];
   if (isOperator()) {
     items[0] = ['#/', '🔒', 'Lukitukset'];
-    items.push(['#/nets', '📋', 'Kaikki NET-tilat'], ['#/permits', '📄', 'Työluvat'], ['sep']);
+    items.push(['#/schedule', '🗓', 'Aikataulu'], ['#/nets', '📋', 'Kaikki NET-tilat'], ['#/permits', '📄', 'Työluvat'], ['sep']);
   } else if (isEngineer()) {
     items[0] = ['#/', '🔒', 'NET-lukituslistat'];
-    items.push(['#/net-library', '📚', 'NET-kirjasto'], ['#/templates', '🗂', 'Pohjat'], ['sep'],
+    items.push(['#/schedule', '🗓', 'Aikataulu'], ['#/net-library', '📚', 'NET-kirjasto'], ['#/templates', '🗂', 'Pohjat'], ['sep'],
       ['#/permits', '📋', 'Työluvat'], ['#/plants', '🏭', 'Laitokset ja konekanta'], ['#/files', '📁', 'Tiedostot ja PI-kaaviot'], ['sep']);
   } else if (isCustomer()) {
-    items.push(['#/permits', '📋', 'Työluvat'], ['#/nets', '🔒', 'NET-tilat'], ['#/net-library', '📚', 'NET-kirjasto'], ['#/field', '📟', 'Kenttänäkymä'], ['#/templates', '🗂', 'Pohjat'], ['sep'],
+    items.push(['#/permits', '📋', 'Työluvat'], ['#/nets', '🔒', 'NET-tilat'], ['#/schedule', '🗓', 'NET-aikataulu'], ['#/net-library', '📚', 'NET-kirjasto'], ['#/field', '📟', 'Kenttänäkymä'], ['#/templates', '🗂', 'Pohjat'], ['sep'],
       ['#/site-permits', '🪪', 'Työmaaluvat'], ['#/hours', '⏱', 'Työtunnit'], ['sep'],
       ['#/plants', '🏭', 'Laitokset ja konekanta'], ['#/files', '📁', 'Tiedostot ja PI-kaaviot'], ['sep']);
     if (isAdmin()) items.push(['#/users', '👥', 'Käyttäjät']);
@@ -279,6 +288,7 @@ const ROUTES = [
   [/^\/nets\/(\d+)$/, viewNet, ['net', 'permit']],
   [/^\/nets\/(\d+)\/lomake$/, viewNetSheet, ['net']],
   [/^\/net-library$/, viewNetLibrary],
+  [/^\/schedule$/, viewSchedule, ['net']],
   [/^\/field$/, viewField, ['net']],
   [/^\/field\/(\d+)$/, viewFieldNet, ['net']],
   [/^\/templates$/, viewTemplates],
@@ -599,7 +609,7 @@ function netTable(list) {
   if (!list.length) return '';
   return `<div class="panel table-wrap"><table><thead><tr><th>Numero</th><th>Otsikko</th><th>Positio</th><th>Laitos</th><th>Tila</th><th>Varmistettu</th><th>Avoimet luvat</th></tr></thead><tbody>
     ${list.map((n) => `<tr class="click" data-href="#/nets/${n.id}"><td class="nowrap">${esc(n.number || '')}</td><td>${esc(n.title)}</td><td class="nowrap mono">${esc(n.eq_position || '–')}</td><td>${esc(n.plant_name || '–')}</td>
-      <td>${tag(...NET_STATUS[n.status])}</td><td>${n.points_verified}/${n.points_total}</td><td>${n.open_permits}</td></tr>`).join('')}</tbody></table></div>`;
+      <td>${tag(...NET_STATUS[n.status])}${n.planned_start ? `<div class="small muted nowrap">🗓 ${esc(fmtPlan(n.planned_start, n.planned_end))}</div>` : ''}</td><td>${n.points_verified}/${n.points_total}</td><td>${n.open_permits}</td></tr>`).join('')}</tbody></table></div>`;
 }
 document.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-href]'); if (tr && !e.target.closest('a,button,input,select')) location.hash = tr.dataset.href; });
 
@@ -608,10 +618,105 @@ async function viewNets(_, query, soft) {
   const list = await api('api/nets?status=' + encodeURIComponent(status));
   (soft ? keepScroll : main)(`<div class="topbar"><h1>${isPlanner() ? 'NET-lukituslistat' : 'NET-tilat'}</h1>
       ${isPlanner() ? '<a class="btn" href="#/net-library">📚 NET-kirjasto</a><a class="btn primary" href="#/nets/new">+ Uusi NET-lukituslista</a>' : ''}</div>
-    <div class="tabs" style="max-width:760px">${[...(isPlanner() ? [['draft', 'Luonnokset']] : []), ['open', 'Avoimet'], ['ready', 'Valmiit'], ['released', 'Puretut'], ['', 'Kaikki']].map(([v, l]) => `<a href="#/nets?status=${v}" class="${v === status ? 'on' : ''}">${l}</a>`).join('')}</div>
-    ${status === 'draft' ? '<p class="muted small">Luonnokset eivät näy operaattorien tabletilla ennen kuin ne lähetetään kentälle.</p>' : ''}
+    <div class="tabs" style="max-width:760px">${[...(isPlanner() ? [['draft', 'Luonnokset']] : []), ['scheduled', 'Aikataulutetut'], ['open', 'Avoimet'], ['ready', 'Valmiit'], ['released', 'Puretut'], ['', 'Kaikki']].map(([v, l]) => `<a href="#/nets?status=${v}" class="${v === status ? 'on' : ''}">${l}</a>`).join('')}</div>
+    ${status === 'draft' ? '<p class="muted small">Luonnokset eivät näy operaattorien tabletilla ennen kuin ne lähetetään kentälle tai aikataulutetaan.</p>' : ''}
+    ${status === 'scheduled' ? '<p class="muted small">Aikataulutetut listat siirtyvät operaattorien tabletille automaattisesti ennen suunniteltua lukitusta. <a href="#/schedule">🗓 Avaa aikataulu</a></p>' : ''}
     ${deptScope()}
     ${netTable(list) || '<p class="muted">Ei NET-kaavakkeita.</p>'}`);
+}
+// ======================= NET-aikataulu =======================
+// Päällekkäiset varaukset (palvelin: scheduleConflicts). Sama lukko = hälytys, sama positio/kohta = huomautus.
+function conflictAlert(list) {
+  if (!list?.length) return '';
+  const hard = list.some((c) => c.same_lock);
+  return `<div class="alert ${hard ? 'danger' : 'info'}"><b>⚠ Päällekkäinen varaus${list.length > 1 ? ` (${list.length})` : ''}</b>
+    <ul>${list.map((c) => `<li><a href="#/nets/${c.id}">${esc(c.number || '')} ${esc(c.title || '')}</a> ${c.status ? tag(...NET_STATUS[c.status]) : ''}
+      ${c.start ? `<span class="small">${esc(fmtPlan(c.start, c.end))}</span>` : ''}<br><span class="small">Sama: ${esc(c.reasons.join(', '))}</span></li>`).join('')}</ul>
+    <div class="small">${hard ? 'Sama lukko ei voi olla kahdessa kohdassa yhtä aikaa: vaihda lukko tai aikataulu.' : 'Sama kohta voi olla lukittuna kahdessa NET-tilassa, mutta sovi lukitus- ja purkujärjestys.'}</div></div>`;
+}
+// Oletusalku: seuraava arkiaamu klo 7
+function nextMorning() {
+  const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(7, 0, 0, 0);
+  while ([0, 6].includes(d.getDay())) d.setDate(d.getDate() + 1);
+  return d.toISOString();
+}
+function schedulePanel(n, total) {
+  if (!isPlanner() || ['template', 'released'].includes(n.status)) return '';
+  const before = ['draft', 'scheduled'].includes(n.status);
+  const start = n.planned_start || (before ? nextMorning() : null);
+  const end = n.planned_end || (before && !n.planned_start ? new Date(new Date(start).getTime() + 8 * 3600000).toISOString() : null);
+  return `<form class="panel sched-panel" id="schedf" data-nodirty><h3>🗓 Aikataulu</h3>
+    ${before ? `<div class="field"><label>Lukitus alkaa</label><input type="datetime-local" name="planned_start" value="${toLocalInput(start)}" required></div>` : ''}
+    <div class="field"><label>Suunniteltu purku${before ? ' (valinnainen)' : ''}</label><input type="datetime-local" name="planned_end" value="${toLocalInput(end)}"></div>
+    <div class="hint">${before ? `Lista siirtyy operaattorien tabletille ${n.send_lead_minutes ? `${n.send_lead_minutes} min ennen alkua` : 'alkuhetkellä'}, ja operaattorit saavat ilmoituksen.` : 'Purkuajasta muistutetaan, jos NET-tila on vielä voimassa.'}</div>
+    <div class="actions" style="margin-top:.6rem">
+      ${n.status === 'draft' ? `<button class="btn primary" ${total ? '' : 'disabled title="Lisää ensin kohdat"'}>🗓 Aikatauluta</button>` : '<button class="btn primary">Tallenna aika</button>'}
+      ${n.status === 'scheduled' ? '<button type="button" class="btn ghost" id="unsched">Peru aikataulutus</button>' : ''}</div></form>`;
+}
+function bindSchedulePanel(n, reload) {
+  const f = $('#schedf');
+  if (!f) return;
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const r = await act(() => api(`api/nets/${n.id}/schedule`, { method: 'POST', body: formData(f) }));
+    if (!r) return;
+    toast(r.status === 'isolating' && n.status !== 'isolating' ? 'Alku on lähellä: lista lähetettiin kentälle heti' : r.status === 'scheduled' ? `Aikataulutettu: lähtee tabletille ${fmt(r.send_time)}` : 'Aika tallennettu', 'success');
+    if (r.conflicts?.length) toast(`Huomaa päällekkäinen varaus: ${r.conflicts.map((c) => c.number).join(', ')}`, 'warning');
+    reload();
+  };
+  $('#unsched')?.addEventListener('click', async () => {
+    if (confirm('Perutaanko aikataulutus? Lista palaa luonnokseksi eikä lähde kentälle automaattisesti.') && await act(() => api(`api/nets/${n.id}/unschedule`, { method: 'POST' }), 'Aikataulutus peruttu')) reload();
+  });
+}
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const addDays = (d, k) => { const x = new Date(d); x.setDate(x.getDate() + k); return x; };
+async function viewSchedule(_, query, soft) {
+  const mode = query.view || (isOperator() ? 'day' : 'week');
+  const base = query.date ? new Date(query.date + 'T00:00') : new Date(new Date().setHours(0, 0, 0, 0));
+  const from = mode === 'week' ? addDays(base, -((base.getDay() + 6) % 7)) : base; // viikko alkaa maanantaista
+  const days = mode === 'week' ? 7 : 1;
+  const to = addDays(from, days);
+  const list = await api(`api/nets/schedule?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`);
+  const now = new Date();
+  const href = (o) => `#/schedule?${new URLSearchParams({ view: mode, date: ymd(base), ...o })}`;
+  // Ilman suunniteltua purkua voimassa oleva NET näkyy tähän päivään asti, aikataulutettu vain alkupäivänään
+  const effEnd = (n) => (n.end ? new Date(n.end) : n.status === 'scheduled' ? new Date(n.start) : new Date(Math.max(now, new Date(n.start))));
+  const row = (n, day) => {
+    const s = new Date(n.start), e = effEnd(n), dayEnd = addDays(day, 1);
+    const cont = s < day, goesOn = n.end ? new Date(n.end) >= dayEnd : false;
+    const time = `${cont ? '<span class="muted">jatkuu</span>' : fmtTime(n.start)}–${n.end ? (goesOn ? '<span class="muted">jatkuu</span>' : fmtTime(n.end)) : ''}`;
+    return `<a class="sched-item st-${n.status}" href="#/nets/${n.id}">
+      <div class="sched-time">${time}</div>
+      <div class="sched-body"><div><b class="mono">${esc(n.number || '')}</b> ${esc(n.title)} ${tag(...NET_STATUS[n.status])}
+        ${n.conflicts.length ? tag(`⚠ Päällekkäin: ${n.conflicts.map((c) => c.number).join(', ')}`, n.conflicts.some((c) => c.same_lock) ? 'danger' : 'info') : ''}</div>
+        <div class="small muted">${n.eq_position ? `<span class="mono">${esc(n.eq_position)}</span> ${esc(n.eq_name || '')} · ` : ''}${esc(n.plant_name || '')}${n.department_name ? ` · ${esc(n.department_name)}` : ''} · ${n.points_verified}/${n.points_total} kohtaa
+          ${n.status === 'scheduled' && n.send_time ? ` · 📟 tabletille ${sameDay(n.send_time, n.start) ? 'klo ' + fmtTime(n.send_time) : fmt(n.send_time)}` : ''}${!n.end && n.status !== 'scheduled' ? ' · ei suunniteltua purkua' : ''}</div></div></a>`;
+  };
+  const dayHtml = [...Array(days)].map((_, i) => {
+    const day = addDays(from, i), dayEnd = addDays(day, 1);
+    const items = list.filter((n) => new Date(n.start) < dayEnd && effEnd(n) >= day);
+    const today = sameDay(day, now);
+    return `<section class="sched-day ${today ? 'today' : ''}"><h3>${esc(day.toLocaleDateString('fi-FI', { weekday: 'long', day: 'numeric', month: 'numeric' }))} ${today ? tag('Tänään', 'info') : ''}
+        <span class="muted small">${items.length ? `${items.length} NET` : ''}</span></h3>
+      ${items.map((n) => row(n, day)).join('') || '<p class="muted small">Ei lukituksia.</p>'}</section>`;
+  }).join('');
+  const title = mode === 'week' ? `Viikko ${isoWeek(from)} · ${from.toLocaleDateString('fi-FI')} – ${addDays(to, -1).toLocaleDateString('fi-FI')}`
+    : base.toLocaleDateString('fi-FI', { weekday: 'long', day: 'numeric', month: 'numeric', year: 'numeric' });
+  (soft ? keepScroll : main)(`<div class="topbar"><h1>🗓 NET-aikataulu</h1>${isPlanner() ? '<a class="btn" href="#/nets?status=draft">Luonnokset</a><a class="btn primary" href="#/nets/new">+ Uusi NET-lukituslista</a>' : ''}</div>
+    <div class="sched-bar">
+      <div class="tabs" style="margin:0"><a href="${href({ view: 'day' })}" class="${mode === 'day' ? 'on' : ''}">Päivä</a><a href="${href({ view: 'week' })}" class="${mode === 'week' ? 'on' : ''}">Viikko</a></div>
+      <div class="actions"><a class="btn" href="${href({ date: ymd(addDays(base, -days)) })}" title="Edellinen">←</a><a class="btn" href="${href({ date: ymd(new Date()) })}">Tänään</a>
+        <a class="btn" href="${href({ date: ymd(addDays(base, days)) })}" title="Seuraava">→</a><input type="date" id="schedDate" value="${ymd(base)}" style="width:auto"></div>
+      <b>${esc(title)}</b></div>
+    ${deptScope()}
+    <p class="muted small">Aikataulutetut ${tag('Aikataulutettu', 'violet')} listat siirtyvät operaattorien tabletille automaattisesti ennen alkua. Mukana myös kentällä olevat ja voimassa olevat NET-tilat.</p>
+    <div class="sched ${mode}">${dayHtml}</div>`);
+  $('#schedDate').onchange = (e) => { if (e.target.value) location.hash = href({ date: e.target.value }); };
+}
+function isoWeek(d) {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7));
+  return Math.ceil(((t - new Date(Date.UTC(t.getUTCFullYear(), 0, 1))) / 86400000 + 1) / 7);
 }
 // NET-kirjaston kortti: aiempi lukituslista tai pohja kohtineen, uudelleenkäyttö yhdellä painalluksella
 function libCard(n, open = false) {
@@ -739,7 +844,7 @@ function bindKindPicker(form) {
 async function viewNet(id, _, soft) {
   const n = await api(`api/nets/${id}`);
   const canField = isCustomer();
-  const canEdit = isPlanner() && ['draft', 'isolating', 'template'].includes(n.status);
+  const canEdit = isPlanner() && ['draft', 'scheduled', 'isolating', 'template'].includes(n.status);
   const releasing = ['ready', 'release_requested', 'releasing'].includes(n.status);
   const total = n.points.length, verified = n.points.filter((p) => p.status === 'verified').length;
   const isolatedOrMore = n.points.filter((p) => p.status !== 'pending').length;
@@ -760,19 +865,23 @@ async function viewNet(id, _, soft) {
     <div class="net-banner ${n.status}">${esc(NET_STATUS[n.status][0])}
       <div style="flex:1"><div class="progress"><div style="width:${total ? Math.round(((n.status === 'released' || n.status === 'releasing' ? n.points.filter((p) => p.status === 'removed').length : verified) / total) * 100) : 0}%"></div></div></div>
       <span class="small">${n.status === 'releasing' || n.status === 'released' ? `${n.points.filter((p) => p.status === 'removed').length}/${total} poistettu` : `${verified}/${total} varmistettu`}</span></div>
-    ${n.status === 'draft' ? `<div class="alert info">Luonnos – lista ei vielä näy operaattorien tabletilla. ${isPlanner() ? 'Kun kohdat ovat oikeassa lukitusjärjestyksessä, lähetä lista kentälle.' : ''}</div>` : ''}
+    ${n.status === 'draft' ? `<div class="alert info">Luonnos – lista ei vielä näy operaattorien tabletilla. ${isPlanner() ? 'Kun kohdat ovat oikeassa lukitusjärjestyksessä, lähetä lista kentälle heti tai aikatauluta lukitus.' : ''}</div>` : ''}
+    ${n.status === 'scheduled' ? `<div class="alert info">🗓 <b>Aikataulutettu:</b> lukitus ${esc(fmtPlan(n.planned_start, n.planned_end))}. Lista siirtyy operaattorien tabletille automaattisesti ${fmt(n.send_time)}${n.send_lead_minutes ? ` (${n.send_lead_minutes} min ennen alkua)` : ''} ja operaattorit saavat ilmoituksen.
+      <div class="small muted">${esc(n.scheduled_by_name || '')}${n.scheduled_at ? `, ${fmt(n.scheduled_at)}` : ''}</div></div>` : ''}
+    ${conflictAlert(n.conflicts)}
     ${n.sent_at && ['isolating'].includes(n.status) ? `<div class="alert warn">📟 Lähetetty kentälle lukittavaksi: ${esc(n.sent_by_name || '')}, ${fmt(n.sent_at)}. Operaattori kuittaa kohdat tabletilla annetussa järjestyksessä.</div>` : ''}
     ${n.status === 'release_requested' ? `<div class="alert danger"><b>Purkupyyntö:</b> ${esc(n.release_reason)}<br><span class="small">${esc(n.release_requested_by_name)}, ${fmt(n.release_requested_at)}</span></div>` : ''}
     ${releasing && n.release_blockers.length ? `<div class="alert warn"><b>NET-tilaa ei voi purkaa ennen kuin työt on kuitattu valmiiksi:</b><ul>${n.release_blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
     <div class="actions" style="margin-bottom:1rem">
       ${isPlanner() && n.status === 'draft' ? `<button class="btn primary big" id="send" ${total ? '' : 'disabled'}>📟 Lähetä kentälle lukittavaksi</button>` : ''}
+      ${isPlanner() && n.status === 'scheduled' ? `<button class="btn big" id="send">📟 Lähetä kentälle nyt</button>` : ''}
       ${canField && ['isolating', 'release_requested', 'releasing'].includes(n.status) ? `<a class="btn big" href="#/field/${n.id}">📟 Avaa kenttänäkymässä</a>` : ''}
       ${canField && n.status === 'isolating' ? `<button class="btn ok big" id="ready" ${total && verified === total ? '' : 'disabled'}>✔ Merkitse NET-tila valmiiksi</button>` : ''}
       ${isManager() && n.status === 'ready' ? '<button class="btn danger big" id="relreq">📣 Lähetä purkupyyntö</button>' : ''}
       ${isManager() && n.status === 'release_requested' ? '<button class="btn" id="relcancel">Peru purkupyyntö</button>' : ''}
       ${isPlanner() && n.status !== 'template' ? '<button class="btn" id="tpl">Tallenna pohjaksi</button>' : ''}
       <a class="btn" href="#/nets/${n.id}/lomake">📄 Lomakenäkymä / tulosta</a>
-      ${isPlanner() && ['draft', 'template'].includes(n.status) ? '<button class="btn danger" id="del">Poista</button>' : ''}
+      ${isPlanner() && ['draft', 'scheduled', 'template'].includes(n.status) ? '<button class="btn danger" id="del">Poista</button>' : ''}
     </div>
     <div class="grid cols-21">
       <div>
@@ -810,11 +919,13 @@ async function viewNet(id, _, soft) {
           <button class="btn primary" style="margin-top:.6rem">+ Lisää kohta</button></form>` : ''}
       </div>
       <div>
+        ${schedulePanel(n, total)}
         <div class="panel"><h3>Tiedot</h3><dl class="kv">
           <dt>Positio</dt><dd>${n.eq_position ? `<span class="mono">${esc(n.eq_position)}</span> ${esc(n.eq_name)}` : '–'}</dd>
           <dt>Laitos</dt><dd>${esc(n.plant_name || '–')}</dd>
           ${depts().length ? `<dt>Osasto</dt><dd>${canEdit ? `<select id="netDept" style="max-width:220px">${deptOptions(n.department_id)}</select>` : esc(n.department_name || '–')}</dd>` : ''}<dt>Laatija</dt><dd>${esc(n.created_by_name || '–')}</dd>
-          <dt>Kentälle</dt><dd>${n.sent_at ? `${esc(n.sent_by_name)}, ${fmt(n.sent_at)}` : '–'}</dd>
+          ${n.planned_start || n.planned_end ? `<dt>Suunniteltu</dt><dd>🗓 ${esc(fmtPlan(n.planned_start || n.sent_at, n.planned_end))}</dd>` : ''}
+          <dt>Kentälle</dt><dd>${n.sent_at ? `${esc(n.sent_by_name || 'aikataulun mukaan')}, ${fmt(n.sent_at)}` : '–'}</dd>
           <dt>Valmis</dt><dd>${n.ready_at ? `${esc(n.ready_by_name)}, ${fmt(n.ready_at)}` : '–'}</dd>
           <dt>Purettu</dt><dd>${n.released_at ? `${esc(n.released_by_name)}, ${fmt(n.released_at)}` : '–'}</dd></dl>
           ${n.description ? `<p style="white-space:pre-wrap">${esc(n.description)}</p>` : ''}</div>
@@ -855,6 +966,7 @@ async function viewNet(id, _, soft) {
   applyGrp();
   if ($('#ptf')) bindKindPicker($('#ptf'));
   $('#send')?.addEventListener('click', async () => { if (confirm('Lähetetäänkö lukituslista kentälle? Operaattorit saavat ilmoituksen ja lista näkyy tabletilla.') && await act(() => api(`api/nets/${id}/send`, { method: 'POST' }), 'Lähetetty kentälle')) reload(); });
+  bindSchedulePanel(n, reload);
   $$('[data-unfile]').forEach((b) => (b.onclick = async (e) => { e.preventDefault(); if (await act(() => api(`api/nets/${id}/files/${b.dataset.unfile}`, { method: 'DELETE' }))) reload(); }));
   $('#pteq')?.addEventListener('change', (e) => { $('#eqhint').textContent = e.target.selectedOptions[0]?.dataset.energy ? 'Energialähteet: ' + e.target.selectedOptions[0].dataset.energy : ''; });
   $('#ptf')?.addEventListener('submit', async (e) => {
@@ -1049,12 +1161,13 @@ function fieldCard(n) {
     <div class="fc-top"><span class="mono">${esc(n.number || '')}</span>${tag(...NET_STATUS[n.status])}</div>
     <div class="fc-title">${esc(n.title)}</div>
     <div class="muted">${n.eq_position ? `<span class="mono">${esc(n.eq_position)}</span> ${esc(n.eq_name || '')} · ` : ''}${esc(n.plant_name || '')}</div>
+    ${n.planned_start || n.planned_end ? `<div class="small">🗓 ${esc(fmtPlan(n.planned_start || n.sent_at, n.planned_end))}</div>` : ''}
     <div class="progress" style="margin:.6rem 0 .35rem"><div style="width:${n.points_total ? Math.round((done / n.points_total) * 100) : 0}%"></div></div>
     <div class="small">${rel ? `${done}/${n.points_total} lukitusta poistettu` : `${done}/${n.points_total} kuitattu${n.next_point ? ` · <b>Seuraava:</b> ${esc(n.next_point)}` : ' · kaikki kuitattu'}`}</div>
   </a>`;
 }
 async function viewField(_, __, soft) {
-  const list = await api('api/nets?status=field');
+  const [list, upcoming] = await Promise.all([api('api/nets?status=field'), api('api/nets?status=upcoming')]);
   const lock = list.filter((n) => n.status === 'isolating'), rel = list.filter(isReleasing);
   (soft ? keepScroll : main)(`<div class="field-view">
     <div class="topbar"><h1>🔒 Lukitukset</h1><span class="muted small">${esc(ME.user.name)}</span></div>
@@ -1062,6 +1175,13 @@ async function viewField(_, __, soft) {
     <h2>Lukittavat (${lock.length})</h2>
     <div class="fcards">${lock.map(fieldCard).join('') || '<p class="muted">Ei lukittavia listoja. Uudet listat tulevat tähän, kun insinööri lähettää ne kentälle.</p>'}</div>
     ${rel.length ? `<h2>Purettavat (${rel.length})</h2><div class="fcards">${rel.map(fieldCard).join('')}</div>` : ''}
+    ${upcoming.length ? `<h2>Tulossa seuraavan vuorokauden aikana (${upcoming.length})</h2>
+      <div class="fcards">${upcoming.map((n) => `<a class="fcard sched" href="#/nets/${n.id}">
+        <div class="fc-top"><span class="mono">${esc(n.number || '')}</span>${tag(...NET_STATUS[n.status])}</div>
+        <div class="fc-title">${esc(n.title)}</div>
+        <div class="muted">${n.eq_position ? `<span class="mono">${esc(n.eq_position)}</span> ${esc(n.eq_name || '')} · ` : ''}${esc(n.plant_name || '')}</div>
+        <div class="small" style="margin-top:.4rem">🗓 Lukitus ${esc(fmtPlan(n.planned_start, n.planned_end))} · ${n.points_total} kohtaa</div></a>`).join('')}</div>
+      <p class="muted small">Listat tulevat lukittaviksi automaattisesti ennen alkua. <a href="#/schedule">Koko aikataulu →</a></p>` : ''}
   </div>`);
 }
 async function viewFieldNet(id, _, soft) {
@@ -1126,6 +1246,7 @@ async function viewFieldNet(id, _, soft) {
       <span class="small">${doneCount}/${total} ${rel ? 'poistettu' : 'kuitattu'}</span></div>
     ${n.eq_position || n.plant_name ? `<p class="muted">${n.eq_position ? `<span class="mono">${esc(n.eq_position)}</span> ${esc(n.eq_name)} · ` : ''}${esc(n.plant_name || '')}</p>` : ''}
     ${n.status === 'release_requested' ? `<div class="alert danger"><b>Purkupyyntö:</b> ${esc(n.release_reason)}</div>` : ''}
+    ${n.status === 'scheduled' ? `<div class="alert info">🗓 Aikataulutettu: lukitus ${esc(fmtPlan(n.planned_start, n.planned_end))}. Lista tulee lukittavaksi ${fmt(n.send_time)}.</div>` : ''}
     ${blocked ? `<div class="alert warn"><b>Lukituksia ei voi vielä poistaa – työt on kuitattava valmiiksi:</b><ul>${n.release_blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
     ${rel && !blocked && cur ? '<p class="muted small">Lukitukset poistetaan käänteisessä järjestyksessä. Varmista ennen jokaista poistoa, että kaikki ovat poistuneet työkohteesta.</p>' : ''}
     ${allDone ? `<div class="alert ok"><b>Kaikki kohdat kuitattu.</b> Merkitse NET-tila valmiiksi, jolloin odottavat työluvat voidaan myöntää.</div>
@@ -1580,6 +1701,8 @@ async function viewSettings() {
             <option value="required" ${sel('required', s.lockNoPolicy)}>Pakollinen – jokaiseen kohtaan luetaan lukon tagi tai syötetään numero</option>
             <option value="optional" ${sel('optional', s.lockNoPolicy)}>Valinnainen – kohdan voi kuitata ilman lukkoa</option></select>
           <div class="hint">Lukkojen tagit rekisteröidään <a href="#/locks">lukkorekisteriin</a>.</div></div>
+        <div class="field" style="margin-top:.6rem"><label>Aikataulutettu NET-lista operaattorien tabletille (minuuttia ennen lukituksen alkua)</label><input type="number" name="netSendLeadMinutes" min="0" max="1440" value="${s.netSendLeadMinutes ?? 60}" style="max-width:140px">
+          <div class="hint">Operaattorit saavat ilmoituksen, kun lista siirtyy lukittavaksi. 0 = alkuhetkellä.</div></div>
         <div class="field" style="margin-top:.6rem"><label>Varoita vanhenevasta työluvasta (minuuttia ennen)</label><input type="number" name="expiryWarnMinutes" min="5" value="${s.expiryWarnMinutes}" style="max-width:140px"></div>
         <button class="btn primary">Tallenna</button></form>
       <div class="panel"><h3>📺 Valvomonäyttö</h3><p class="muted small">Avaa osoite TV:ssä tai valvomon näytöllä. Näyttö päivittyy reaaliajassa eikä vaadi kirjautumista. Pidä osoite vain omassa käytössä.</p>

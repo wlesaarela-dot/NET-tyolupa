@@ -25,7 +25,8 @@ test('vanha tietokanta: users-taulu saa engineer-roolin, NET-taulut uudet sarakk
     );
     CREATE TABLE sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TEXT NOT NULL);
     CREATE TABLE net_forms (id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES orgs(id), plant_id INTEGER, number TEXT, title TEXT NOT NULL,
-      description TEXT, status TEXT NOT NULL DEFAULT 'draft', template_name TEXT, created_by INTEGER REFERENCES users(id));
+      description TEXT, status TEXT NOT NULL DEFAULT 'draft'
+        CHECK (status IN ('draft','isolating','ready','release_requested','releasing','released','template')), template_name TEXT, created_by INTEGER REFERENCES users(id));
     CREATE TABLE net_points (id INTEGER PRIMARY KEY, net_id INTEGER NOT NULL REFERENCES net_forms(id) ON DELETE CASCADE, seq INTEGER NOT NULL DEFAULT 0,
       equipment_id INTEGER, point TEXT NOT NULL, energy_type TEXT NOT NULL, method TEXT NOT NULL, lock_no TEXT, status TEXT NOT NULL DEFAULT 'pending');
     INSERT INTO orgs (id,name,kind,join_code) VALUES (1,'Vanha Oy','customer','VANHA1');
@@ -45,6 +46,10 @@ test('vanha tietokanta: users-taulu saa engineer-roolin, NET-taulut uudet sarakk
   const pt = q.get(`SELECT manual_valve, photo_skipped FROM net_points WHERE net_id=1`);
   assert.deepEqual({ ...pt }, { manual_valve: 0, photo_skipped: 0 });
   assert.equal(q.get(`SELECT equipment_id, sent_at FROM net_forms WHERE id=1`).sent_at, null);
+  // Uusi tila 'scheduled' (aikataulutettu) kelpaa, kohdat säilyvät
+  q.run(`UPDATE net_forms SET status='scheduled', planned_start='2027-01-01T06:00:00.000Z' WHERE id=1`);
+  assert.equal(q.get(`SELECT COUNT(*) n FROM net_points WHERE net_id=1`).n, 1);
+  assert.throws(() => q.run(`UPDATE net_forms SET status='keksitty' WHERE id=1`));
   // Viiteavaimet toimivat edelleen: käyttäjän poisto poistaa istunnon
   q.run(`DELETE FROM net_forms`);
   q.run(`DELETE FROM users WHERE id=1`);
