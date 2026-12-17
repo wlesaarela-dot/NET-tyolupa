@@ -1,7 +1,7 @@
-/* TYÖLUPA – tumma teema oletuksena (valvomot), vaalea kytkimellä */
+/* TYÖLUPA – tumma grafiitinharmaa teema oletuksena (valvomot), vaalea kytkimellä */
 :root, [data-theme="dark"] {
-  --bg: #0f1216; --bg2: #151a20; --panel: #1a2028; --panel2: #212833; --border: #2c3542;
-  --text: #d7dde5; --muted: #8995a3; --accent: #f5a524; --accent-text: #1a1300;
+  --bg: #1e1f21; --bg2: #252629; --panel: #2c2d30; --panel2: #35363a; --border: #46474c;
+  --text: #e3e4e6; --muted: #9c9da2; --accent: #f5a524; --accent-text: #1a1300;
   --ok: #3fb96b; --warn: #e0a030; --danger: #e5534b; --info: #4c9ee8; --violet: #a47de8;
   --shadow: 0 2px 10px rgba(0,0,0,.4);
   color-scheme: dark;
@@ -188,3 +188,20 @@ dl.kv dd { margin: 0; }
   .panel, .point { border-color: #999; background: #fff; break-inside: avoid; }
   :root, [data-theme] { --text: #000; --muted: #444; --panel: #fff; --bg2: #fff; --border: #999; }
 }
+
+/* Laiterakenne (puu) */
+.eqtree { list-style: none; margin: 0; padding: 0; }
+.eqnode { display: flex; align-items: flex-start; gap: .4rem; padding: .35rem .3rem .35rem calc(.3rem + var(--d, 0) * 1.4rem); border-bottom: 1px solid var(--border); position: relative; }
+.eqnode:last-child { border-bottom: 0; }
+.eqnode::before { content: ""; position: absolute; left: calc(.3rem + var(--d, 0) * 1.4rem - .75rem); top: 0; bottom: 0; border-left: 1px dashed var(--border); }
+.eqnode[style*="--d:0"]::before { display: none; }
+.eqnode:hover { background: var(--panel2); }
+.eqnode.hit { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.eqtog { width: 1.8rem; height: 1.8rem; flex: none; border: 1px solid var(--border); background: var(--bg2); color: var(--text); border-radius: 2px; cursor: pointer; font-size: .9rem; line-height: 1; }
+.eqtog.leaf { visibility: hidden; }
+.eqmain { flex: 1; color: var(--text); padding-top: .15rem; min-width: 0; }
+.eqmain:hover { text-decoration: none; color: var(--accent); }
+.crumbs { color: var(--muted); margin-bottom: .4rem; }
+@media (max-width: 620px) { .eqnode { padding-left: calc(.3rem + var(--d, 0) * .9rem); } .eqnode::before { left: calc(.3rem + var(--d, 0) * .9rem - .5rem); } }
+details.panel > summary { cursor: pointer; list-style: revert; }
+details.panel[open] > summary { margin-bottom: .5rem; }

@@ -39,7 +39,7 @@
 </div>
 <script>
 const TYPES = { general: '🛠 Yleinen', hot: '🔥 Tulityö', tank: '🛢 Säiliötyö', excavation: '⛏ Kaivuutyö' };
-const NETS = { isolating: ['Lukitus käynnissä', 'warn'], ready: ['NET-tila voimassa', 'ok'], release_requested: ['Purkuilmoitus', 'danger'], releasing: ['Purku käynnissä', 'danger'] };
+const NETS = { isolating: ['Lukitus käynnissä', 'warn'], ready: ['NET-tila voimassa', 'ok'], release_requested: ['Purkupyyntö', 'danger'], releasing: ['Purku käynnissä', 'danger'] };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const t = (iso) => iso ? new Date(iso).toLocaleString('fi-FI', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–';
 const token = new URLSearchParams(location.search).get('t');
