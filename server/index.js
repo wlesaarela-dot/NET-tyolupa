@@ -66,7 +66,7 @@ const isCustomer = (u) => CUSTOMER_ROLES.includes(u.role);
 const isManager = (u) => u.role === 'admin' || u.role === 'supervisor';
 // NET-lukituslistojen laatijat: pääkäyttäjä, työnjohtaja ja tuotannon insinööri
 const isPlanner = (u) => isManager(u) || u.role === 'engineer';
-const publicUser = (u) => u && ({ id: u.id, org_id: u.org_id, email: u.email, name: u.name, phone: u.phone, role: u.role, active: u.active, registered: !!u.password_hash });
+const publicUser = (u) => u && ({ id: u.id, org_id: u.org_id, email: u.email, name: u.name, phone: u.phone, role: u.role, active: u.active, electrical_pro: !!u.electrical_pro, registered: !!u.password_hash });
 const userPrefs = (u) => { try { return JSON.parse(u.prefs || '{}') || {}; } catch { return {}; } };
 // Osastorajaus: tilaajan käyttäjän valitsemat osastot (tyhjä = kaikki). Urakoitsijat ja työntekijät
 // näkevät joka tapauksessa vain omat lupansa, joten rajaus ei koske heitä. ?all=1 ohittaa rajauksen.
@@ -304,15 +304,16 @@ api.post('/users', need((u) => u.role === 'admin' || u.role === 'contractor_admi
 api.put('/users/:id', need((u) => u.role === 'admin' || u.role === 'contractor_admin'), wrap((req, res) => {
   const u = q.get(`SELECT * FROM users WHERE id=? AND org_id=?`, req.params.id, req.user.org_id);
   if (!u) fail('Käyttäjää ei löytynyt', 404);
-  const { name, phone, role, active, password } = req.body;
+  const { name, phone, role, active, password, electrical_pro } = req.body;
   const allowed = req.user.role === 'admin' ? CUSTOMER_ROLES : ['contractor_admin', 'worker'];
   if (role && !allowed.includes(role)) fail('Virheellinen rooli');
   if (u.id === req.user.id && (active === false || active === 0)) fail('Et voi poistaa omaa tunnustasi käytöstä');
   q.run(`UPDATE users SET name=COALESCE(?,name), phone=COALESCE(?,phone), role=COALESCE(?,role), active=COALESCE(?,active) WHERE id=?`,
     name || null, phone ?? null, role || null, active === undefined ? null : (active ? 1 : 0), u.id);
   if (password) { if (password.length < 8) fail('Salasanan on oltava vähintään 8 merkkiä'); q.run(`UPDATE users SET password_hash=? WHERE id=?`, hashPw(password), u.id); }
+  if (electrical_pro !== undefined) q.run(`UPDATE users SET electrical_pro=? WHERE id=?`, electrical_pro ? 1 : 0, u.id);
   if (active === false || active === 0) q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
-  audit(req.user, 'user', u.id, 'update', { name, role, active });
+  audit(req.user, 'user', u.id, 'update', { name, role, active, electrical_pro });
   res.json(publicUser(q.get(`SELECT * FROM users WHERE id=?`, u.id)));
 }));
 
@@ -1133,9 +1134,45 @@ function permitDetails(p) {
     net,
     workers: q.all(`SELECT u.id,u.name,u.phone,o.name org_name FROM permit_workers w JOIN users u ON u.id=w.user_id JOIN orgs o ON o.id=u.org_id WHERE w.permit_id=? ORDER BY u.name`, p.id),
     blockers: ['draft', 'waiting_net'].includes(p.status) ? S.approvalBlockers(p) : [],
+    ...permitAckState(p),
+    require_signature: !!S.orgSettings(p.org_id).requireSignature,
     hours_total: q.get(`SELECT COALESCE(SUM(hours),0) h FROM hour_entries WHERE customer_id=? AND work_number=? AND status!='rejected'`, p.org_id, p.work_number || '')?.h,
   };
 }
+// ---------- Kuittaukset ja LMRA ----------
+// Työntekijä kuittaa oman osuutensa ja vastaa vain itsestään. Työnjohtaja (urakoitsijan pääkäyttäjä,
+// omalla henkilöstöllä tilaajan työnjohtaja) voi kuitata koko ryhmän puolesta ja vastaa silloin kaikista.
+// LMRA on jokaisen työntekijän oma ja tehdään ennen työn aloitusta joka päivä.
+const today = () => new Date().toISOString().slice(0, 10);
+function canGroupAck(user, p) {
+  if (p.contractor_id) return user.role === 'contractor_admin' && user.org_id === p.contractor_id;
+  return isCustomer(user) && user.org_id === p.org_id && ['admin', 'supervisor'].includes(user.role);
+}
+function permitAckState(p) {
+  const acks = q.all(`SELECT a.id,a.user_id,a.scope,a.role,a.at,(a.signature IS NOT NULL) signed,u.name FROM permit_acks a JOIN users u ON u.id=a.user_id WHERE a.permit_id=? ORDER BY a.at`, p.id);
+  const lmras = q.all(`SELECT l.id,l.user_id,l.kind,l.at,(l.signature IS NOT NULL) signed,u.name FROM permit_lmras l JOIN users u ON u.id=l.user_id WHERE l.permit_id=? ORDER BY l.at`, p.id);
+  const group = acks.filter((a) => a.scope === 'group').at(-1) || null;
+  const d = today();
+  const workers = q.all(`SELECT u.id,u.name,u.electrical_pro FROM permit_workers w JOIN users u ON u.id=w.user_id WHERE w.permit_id=? ORDER BY u.name`, p.id).map((w) => {
+    const own = acks.filter((a) => a.user_id === w.id && a.scope === 'self').at(-1) || null;
+    const mine = lmras.filter((l) => l.user_id === w.id);
+    const lmraToday = mine.filter((l) => l.at.slice(0, 10) === d);
+    return {
+      id: w.id, name: w.name, electrical_pro: !!w.electrical_pro,
+      ack: own ? { scope: 'self', at: own.at, by: w.name, signed: !!own.signed } : group ? { scope: 'group', at: group.at, by: group.name, signed: !!group.signed } : null,
+      lmra_today: lmraToday.map((l) => ({ id: l.id, kind: l.kind, at: l.at })),
+      lmra_last: mine.at(-1)?.at || null,
+    };
+  });
+  return { acks, lmras, ack_workers: workers, acked: workers.length > 0 && workers.every((w) => w.ack) };
+}
+function checkSignature(orgId, signature) {
+  if (signature && !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(signature)) fail('Virheellinen allekirjoitus');
+  if (signature && signature.length > 300000) fail('Allekirjoitus on liian suuri');
+  if (S.orgSettings(orgId).requireSignature && !signature) fail('Piirrä allekirjoitus');
+  return signature || null;
+}
+
 const permitChanged = (p) => emit([p.org_id, p.contractor_id], { type: 'permit', id: p.id });
 function syncNetWait(permitId) {
   const p = q.get(`SELECT * FROM permits WHERE id=?`, permitId);
@@ -1250,6 +1287,49 @@ api.put('/permits/:id', wrap((req, res) => {
   permitChanged(p);
   res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
 }));
+// Kuittaus: { scope: 'self' | 'group', signature? }
+api.post('/permits/:id/ack', wrap((req, res) => {
+  const p = loadPermit(req);
+  if (p.status !== 'approved') fail('Kuitata voi vain myönnetyn työluvan');
+  const scope = req.body.scope === 'group' ? 'group' : 'self';
+  const isWorker = !!q.get(`SELECT 1 FROM permit_workers WHERE permit_id=? AND user_id=?`, p.id, req.user.id);
+  if (scope === 'self' && !isWorker) fail('Et ole tämän työluvan tekijä', 403);
+  if (scope === 'group' && !canGroupAck(req.user, p)) fail('Vain työnjohtaja voi kuitata koko ryhmän puolesta', 403);
+  const signature = checkSignature(p.org_id, req.body.signature);
+  q.run(`INSERT INTO permit_acks (permit_id,user_id,scope,role,signature,at) VALUES (?,?,?,?,?,?)`, p.id, req.user.id, scope, req.user.role, signature, nowIso());
+  audit(req.user, 'permit', p.id, scope === 'group' ? 'ack_group' : 'ack');
+  permitChanged(p);
+  res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
+}));
+// LMRA: { kind: 'general' | 'electrical', form: { 'osio.rivi': arvo }, signature?, ack? }
+// Samalla voi kuitata oman osuutensa (ack: true), jotta työntekijä tekee kaiken yhdellä kertaa.
+api.post('/permits/:id/lmra', wrap((req, res) => {
+  const p = loadPermit(req);
+  if (p.status !== 'approved') fail('LMRA tehdään myönnetylle työluvalle ennen työn aloitusta');
+  if (!q.get(`SELECT 1 FROM permit_workers WHERE permit_id=? AND user_id=?`, p.id, req.user.id)) fail('Et ole tämän työluvan tekijä', 403);
+  const kind = req.body.kind === 'electrical' ? 'electrical' : 'general';
+  if (kind === 'electrical' && !req.user.electrical_pro) fail('Sähkötyön LMRA on vain sähköalan ammattilaisille', 403);
+  const form = req.body.form && typeof req.body.form === 'object' ? req.body.form : {};
+  const missing = PF.lmraBlockers(kind, form);
+  if (missing.length) throw new RuleError('LMRA on kesken', missing);
+  const signature = checkSignature(p.org_id, req.body.signature);
+  const at = nowIso();
+  q.tx(() => {
+    q.run(`INSERT INTO permit_lmras (permit_id,user_id,kind,form,signature,at) VALUES (?,?,?,?,?,?)`, p.id, req.user.id, kind, JSON.stringify(form), signature, at);
+    if (req.body.ack) q.run(`INSERT INTO permit_acks (permit_id,user_id,scope,role,signature,at) VALUES (?,?,?,?,?,?)`, p.id, req.user.id, 'self', req.user.role, signature, at);
+  });
+  audit(req.user, 'permit', p.id, `lmra_${kind}`);
+  if (req.body.ack) audit(req.user, 'permit', p.id, 'ack');
+  permitChanged(p);
+  res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
+}));
+api.get('/permits/:id/lmra/:lid', wrap((req, res) => {
+  const p = loadPermit(req);
+  const l = q.get(`SELECT l.*,u.name FROM permit_lmras l JOIN users u ON u.id=l.user_id WHERE l.id=? AND l.permit_id=?`, req.params.lid, p.id);
+  if (!l) fail('LMRA:ta ei löytynyt', 404);
+  res.json({ ...l, form: JSON.parse(l.form || '{}') });
+}));
+
 api.post('/permits/:id/approve', need(isManager), wrap((req, res) => {
   const p = loadPermit(req);
   if (!['draft', 'waiting_net'].includes(p.status)) fail('Lupaa ei voi myöntää tässä tilassa');
@@ -1258,7 +1338,7 @@ api.post('/permits/:id/approve', need(isManager), wrap((req, res) => {
   q.run(`UPDATE permits SET status='approved', approved_by=?, approved_at=?, warned_expiring=0, warned_expired=0 WHERE id=?`, req.user.id, nowIso(), p.id);
   const workers = q.all(`SELECT user_id FROM permit_workers WHERE permit_id=?`, p.id).map((r) => r.user_id);
   notify([...workers, p.created_by, ...(p.contractor_id ? orgUsers(p.contractor_id, ['contractor_admin']) : [])],
-    { title: `Työlupa ${p.number} myönnetty`, body: p.title, link: `#/permits/${p.id}`, level: 'success' });
+    { title: `Työlupa ${p.number} myönnetty`, body: `${p.title}. Tee LMRA ja kuittaa lupa ennen työn aloitusta.`, link: `#/permits/${p.id}`, level: 'success' });
   audit(req.user, 'permit', p.id, 'approve');
   permitChanged(p);
   res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
@@ -1471,10 +1551,12 @@ function boardData(org) {
   const now = nowIso();
   const permits = q.all(`SELECT p.id,p.number,p.type,p.checklist,p.title,p.location,p.valid_from,p.valid_to,p.status,p.requires_net,
       pl.name plant_name, o.name contractor_name, n.number net_number, n.status net_status, e.position eq_position,
-      (SELECT GROUP_CONCAT(u.name, ', ') FROM permit_workers w JOIN users u ON u.id=w.user_id WHERE w.permit_id=p.id) workers
+      (SELECT GROUP_CONCAT(u.name, ', ') FROM permit_workers w JOIN users u ON u.id=w.user_id WHERE w.permit_id=p.id) workers,
+      (SELECT COUNT(*) FROM permit_workers w WHERE w.permit_id=p.id) worker_count,
+      (SELECT COUNT(DISTINCT l.user_id) FROM permit_lmras l JOIN permit_workers w ON w.permit_id=l.permit_id AND w.user_id=l.user_id WHERE l.permit_id=p.id AND substr(l.at,1,10)=?) lmra_today
       FROM permits p LEFT JOIN plants pl ON pl.id=p.plant_id LEFT JOIN orgs o ON o.id=p.contractor_id
       LEFT JOIN net_forms n ON n.id=p.net_id LEFT JOIN equipment e ON e.id=p.equipment_id
-      WHERE p.org_id=? AND p.status IN ('approved','waiting_net') ORDER BY p.status, p.valid_to`, org.id)
+      WHERE p.org_id=? AND p.status IN ('approved','waiting_net') ORDER BY p.status, p.valid_to`, now.slice(0, 10), org.id)
     .map((p) => ({ ...p, checklist: undefined, addons: PF.addonsOf(p.checklist).map((a) => PF.ADDONS[a].icon + ' ' + PF.ADDONS[a].label), expired: p.status === 'approved' && p.valid_to < now, expiring: p.status === 'approved' && p.valid_to >= now && p.valid_to <= soon }));
   const nets = q.all(`SELECT n.id,n.number,n.title,n.status,pl.name plant_name,
       (SELECT COUNT(*) FROM net_points WHERE net_id=n.id) total,

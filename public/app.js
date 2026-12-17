@@ -131,6 +131,28 @@ function formSectionEdit(s, f) {
   return `<div class="fsec-edit" data-section="${s.key}" ${cond}><div class="fhead"><h3>${esc(s.title)}${s.required ? ' <span class="muted small">pakollinen</span>' : ''}</h3>${quick}</div>${hint}${body}${other}</div>`;
 }
 
+/** Lomakkeen käytös: rasti avaa lisäosan tai lisätietokentän, riskiksi merkitty rivi avaa lisätiedot,
+ * ehdolliset osiot näkyvät vastauksen mukaan, "Merkitse vastaamattomat" täyttää loput. */
+function bindFormUi(root) {
+  if (!root) return;
+  root.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.dataset.addonToggle) { const box = $(`[data-addon="${t.dataset.addonToggle}"]`); box.hidden = !t.checked; if (t.checked) box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    if (t.dataset.detailToggle) { const d = $(`[data-detail-for="${t.dataset.detailToggle}"]`); d.hidden = !t.checked; if (t.checked) d.focus(); }
+    if (t.type === 'radio') {
+      const n = $(`[data-note-for="${t.name}"]`); if (n) n.hidden = t.value !== n.dataset.noteOn;
+      $$(`[data-show-if="${t.name}"]`).forEach((sec) => { sec.hidden = t.value !== sec.dataset.showVal; });
+    }
+  });
+  root.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-quick]');
+    if (!b) return;
+    const sec = $(`[data-section="${b.dataset.quick}"]`);
+    const names = new Set($$('input[type=radio]', sec).map((r) => r.name));
+    names.forEach((n) => { if (!$(`input[name="${n}"]:checked`, sec)) { const r = $(`input[name="${n}"][value="${b.dataset.quickVal}"]`, sec); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); } });
+  });
+}
+
 /** Kerää lomakkeen vastaukset. Piilotettujen lisäosien kentät jätetään pois. */
 function collectForm(root) {
   const f = {};
@@ -378,6 +400,7 @@ const ROUTES = [
   [/^\/permits\/new$/, viewPermitForm],
   [/^\/permits\/(\d+)\/edit$/, viewPermitForm],
   [/^\/permits\/(\d+)$/, viewPermit, ['permit', 'net']],
+  [/^\/permits\/(\d+)\/lmra$/, viewLmra],
   [/^\/nets$/, viewNets, ['net']],
   [/^\/nets\/new$/, viewNetNew],
   [/^\/nets\/(\d+)$/, viewNet, ['net', 'permit']],
@@ -623,23 +646,7 @@ async function viewPermitForm(id, query) {
   $('#peq').onchange = () => { const d = eqDept(eqs, $('#peq').value); if (d && $('#pdept')) $('#pdept').value = d; };
   const toggleNet = () => { const s = $('#netsel'); if (s) s.style.display = $('#reqnet').checked ? '' : 'none'; };
   $('#pplant').onchange = loadEq; $('#reqnet').onchange = toggleNet;
-  // Korkean riskin työn rasti avaa lisäosan; riskiksi merkitty rivi avaa lisätietokentän
-  $('#pform')?.addEventListener('change', (e) => {
-    const t = e.target;
-    if (t.dataset.addonToggle) { const box = $(`[data-addon="${t.dataset.addonToggle}"]`); box.hidden = !t.checked; if (t.checked) box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-    if (t.dataset.detailToggle) { const d = $(`[data-detail-for="${t.dataset.detailToggle}"]`); d.hidden = !t.checked; if (t.checked) d.focus(); }
-    if (t.type === 'radio') {
-      const n = $(`[data-note-for="${t.name}"]`); if (n) n.hidden = t.value !== n.dataset.noteOn;
-      $$(`[data-show-if="${t.name}"]`).forEach((sec) => { sec.hidden = t.value !== sec.dataset.showVal; });
-    }
-  });
-  $('#pform')?.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-quick]');
-    if (!b) return;
-    const sec = $(`[data-section="${b.dataset.quick}"]`);
-    const names = new Set($$('input[type=radio]', sec).map((r) => r.name));
-    names.forEach((n) => { if (!$(`input[name="${n}"]:checked`, sec)) { const r = $(`input[name="${n}"][value="${b.dataset.quickVal}"]`, sec); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); } });
-  });
+  bindFormUi($('#pform'));
   renderChecklist(); loadEq(); toggleNet();
   const collect = async () => {
     const f = formData($('#pf'));
@@ -670,6 +677,124 @@ async function viewPermitForm(id, query) {
   });
 }
 
+// ======================= Kuittaukset ja LMRA =======================
+const isPermitWorker = (p) => (p.workers || []).some((w) => w.id === ME.user.id);
+const canGroupAckUi = (p) => (p.contractor_id ? isContractorAdmin() && p.contractor_id === ME.org.id : isCustomer() && ['admin', 'supervisor'].includes(role()) && p.org_id === ME.org.id);
+const ackText = (a) => (a.scope === 'group' ? `Ryhmänä kuitannut ${a.by}, ${fmt(a.at)}` : `Kuitannut itse ${fmt(a.at)}`) + (a.signed ? ' · allekirjoitettu' : '');
+const myAckRow = (p) => (p.ack_workers || []).find((w) => w.id === ME.user.id);
+
+/** Työntekijälle: tee LMRA ennen työn aloitusta (joka päivä). */
+function lmraPrompt(p) {
+  if (p.status !== 'approved' || !isPermitWorker(p)) return '';
+  const me = myAckRow(p);
+  if (me?.lmra_today?.length && me.ack) return `<div class="alert ok">✔ Olet tehnyt LMRA:n tänään (${fmtTime(me.lmra_today[0].at)}) ja kuitannut luvan. Hyvää ja turvallista työtä.</div>`;
+  return `<div class="alert info lmra-cta"><div><b>Pysähdy ennen työn aloitusta.</b> Tee oma viime hetken vaaranarviointi (LMRA)${me?.ack ? '' : ' ja kuittaa lupa'}. Onko jokin muuttunut? Ketä muita on lähellä tai yläpuolella?</div>
+    <a class="btn primary big" href="#/permits/${p.id}/lmra">Tee LMRA${me?.ack ? '' : ' ja kuittaa'}</a></div>`;
+}
+
+/** Kuka on kuitannut luvan ja tehnyt LMRA:n tänään. */
+function permitAckPanel(p) {
+  const rows = p.ack_workers || [];
+  const group = (p.acks || []).filter((a) => a.scope === 'group');
+  const lmraCell = (w) => (w.lmra_today.length
+    ? w.lmra_today.map((l) => `<a href="javascript:void 0" data-lmra="${l.id}" title="Näytä LMRA">✔ ${l.kind === 'electrical' ? '⚡ ' : ''}${fmtTime(l.at)}</a>`).join(' · ')
+    : `<span class="muted">Ei tehty tänään${w.lmra_last ? ` (viimeksi ${fmt(w.lmra_last)})` : ''}</span>`);
+  const elec = permitHasElectrical(p);
+  return `<div class="panel noprint"><div class="fhead"><h3>Kuittaukset ja LMRA</h3>
+      ${p.status === 'approved' && canGroupAckUi(p) ? '<button class="btn small" id="groupAck">Kuittaa koko ryhmän puolesta</button>' : ''}</div>
+    <p class="hint">Työntekijä kuittaa oman osuutensa ja vastaa vain itsestään. Työnjohtajan ryhmäkuittaus kattaa kaikki tekijät. LMRA tehdään joka päivä ennen työn aloitusta.</p>
+    ${rows.length ? `<table class="ftable"><thead><tr><th>Tekijä</th><th>Lupa kuitattu</th><th>LMRA tänään</th></tr></thead><tbody>
+      ${rows.map((w) => `<tr><td>${esc(w.name)}${elec && !w.electrical_pro ? ` ${tag('ei sähköalan ammattilainen', 'muted')}` : ''}</td>
+        <td>${w.ack ? esc(ackText(w.ack)) : '<span class="muted">Ei kuitattu</span>'}</td><td>${lmraCell(w)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Ei tekijöitä.</p>'}
+    ${group.length ? `<p class="small" style="margin-top:.5rem">Ryhmäkuittaukset: ${group.map((a) => `${esc(a.name)} ${fmt(a.at)}`).join(', ')}. Ryhmäkuittaaja vastaa koko ryhmästä.</p>` : ''}</div>`;
+}
+const permitHasElectrical = (p) => !!(p.checklist?.v === 2 && p.checklist.f?.['hr.electrical']);
+
+/** Piirrettävä allekirjoitus. get() palauttaa PNG:n data-osoitteena tai null, jos tyhjä. */
+function signaturePad(host) {
+  host.innerHTML = `<div class="sigpad"><canvas width="600" height="180"></canvas><button type="button" class="btn small ghost">Tyhjennä</button></div>`;
+  const c = $('canvas', host), ctx = c.getContext('2d');
+  let drawing = false, empty = true;
+  const pos = (e) => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * c.width / r.width, (e.clientY - r.top) * c.height / r.height]; };
+  const style = () => { ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.strokeStyle = '#000'; };
+  c.addEventListener('pointerdown', (e) => { drawing = true; empty = false; c.setPointerCapture(e.pointerId); style(); ctx.beginPath(); ctx.moveTo(...pos(e)); });
+  c.addEventListener('pointermove', (e) => { if (!drawing) return; ctx.lineTo(...pos(e)); ctx.stroke(); });
+  c.addEventListener('pointerup', () => { drawing = false; });
+  $('button', host).onclick = () => { ctx.clearRect(0, 0, c.width, c.height); empty = true; };
+  return { get: () => (empty ? null : c.toDataURL('image/png')) };
+}
+
+/** Työntekijän tekemä LMRA luettavana. */
+async function showLmra(p, lid) {
+  const l = await api(`api/permits/${p.id}/lmra/${lid}`);
+  const def = PF().lmra[l.kind];
+  const el = document.createElement('div');
+  el.className = 'modal-back';
+  el.innerHTML = `<div class="modal panel" style="width:min(640px,100%)"><h3>${def.icon} ${esc(def.label)}</h3><p class="muted">${esc(l.name)}, ${fmt(l.at)}${l.signature ? ' · allekirjoitettu' : ''}</p>
+    ${def.sections.map((sec) => formSectionShort(sec, l.form)).join('')}
+    ${l.signature ? `<img src="${esc(l.signature)}" alt="Allekirjoitus" style="max-width:240px;background:#fff;margin-top:.5rem">` : ''}
+    <div class="actions" style="margin-top:.8rem"><button class="btn" type="button">Sulje</button></div></div>`;
+  document.body.appendChild(el);
+  $('button', el).onclick = () => el.remove();
+  el.onclick = (e) => { if (e.target === el) el.remove(); };
+}
+
+/** Ryhmäkuittaus: työnjohtaja vastaa koko ryhmästä. */
+function groupAckDialog(p, done) {
+  const el = document.createElement('div');
+  el.className = 'modal-back';
+  el.innerHTML = `<form class="modal panel" id="gaf"><h3>Kuittaa koko ryhmän puolesta</h3>
+    <p>Kuittaat, että työlupa on käyty läpi kaikkien tekijöiden kanssa: ${esc((p.workers || []).map((w) => w.name).join(', '))}.</p>
+    <p><b>Vastaat ryhmäkuittauksella koko ryhmästä.</b> Jokainen tekijä tekee silti oman LMRA:nsa ennen työn aloitusta.</p>
+    ${p.require_signature ? '<label>Allekirjoitus</label><div id="gsig"></div>' : ''}
+    <div class="actions"><button class="btn primary">Kuittaa ryhmänä</button><button type="button" class="btn ghost" id="gcancel">Peruuta</button></div></form>`;
+  document.body.appendChild(el);
+  const pad = p.require_signature ? signaturePad($('#gsig', el)) : null;
+  $('#gcancel', el).onclick = () => el.remove();
+  $('#gaf', el).onsubmit = async (e) => {
+    e.preventDefault();
+    if (await act(() => api(`api/permits/${p.id}/ack`, { method: 'POST', body: { scope: 'group', signature: pad?.get() } }), 'Ryhmä kuitattu')) { el.remove(); done(); }
+  };
+}
+
+/** Työntekijän LMRA puhelimella: pysähdy, arvioi, kuittaa. */
+async function viewLmra(id) {
+  const p = await api(`api/permits/${id}`);
+  const L = PF().lmra;
+  const me = myAckRow(p);
+  if (!isPermitWorker(p) || p.status !== 'approved') return main(`${backBtn(`#/permits/${id}`)}<div class="alert info">LMRA:n tekee luvan tekijä myönnetylle työluvalle.</div>`);
+  const pro = !!ME.user.electrical_pro;
+  const elec = permitHasElectrical(p);
+  main(`${backBtn(`#/permits/${id}`)}<div class="topbar"><h1>🛑 LMRA</h1></div>
+    <p class="muted">${esc(p.number)} ${esc(p.title)}${p.location ? ` · ${esc(p.location)}` : ''}</p>
+    <div class="alert info"><b>Pysähdy ja mieti tämän työn vaarat juuri nyt</b>, vaikka työ olisi tuttu. Onko jokin muuttunut? Mitä ympäristössä on? Työskenteleekö muita lähellä tai yläpuolella?</div>
+    <form id="lf">
+      <div id="lgen">${L.general.sections.map((sec) => `<div class="panel fpanel">${formSectionEdit(sec, {})}</div>`).join('')}</div>
+      ${pro ? `<div class="panel"><label class="check"><input type="checkbox" id="elecOn" ${elec ? 'checked' : ''}> ⚡ Teen sähkötyötä: täytän myös sähkötyön LMRA:n</label>
+        <div id="lel" data-addon="electrical" ${elec ? '' : 'hidden'}>${L.electrical.sections.map((sec) => `<div class="fsub">${formSectionEdit(sec, {})}</div>`).join('')}</div></div>`
+        : elec ? '<div class="alert warn">Luvassa on korkean riskin sähkötyö. Sähkötyön LMRA on vain sähköalan ammattilaisille. Varmista työnjohtajalta, että sinulla on oikeus tehdä tämä työ.</div>' : ''}
+      <div class="panel">
+        ${me?.ack ? `<p class="muted">${esc(ackText(me.ack))}.</p>` : '<label class="check"><input type="checkbox" id="ackOn" checked> Olen käynyt työluvan läpi ja kuittaan oman osuuteni. Vastaan omasta työstäni.</label>'}
+        ${p.require_signature ? '<label style="margin-top:.6rem;display:block">Allekirjoitus</label><div id="lsig"></div>' : ''}
+      </div>
+      <div class="actions"><button class="btn primary big">Tallenna LMRA${me?.ack ? '' : ' ja kuittaa'}</button><a class="btn big ghost" href="#/permits/${id}">Peruuta</a></div>
+    </form>`);
+  bindFormUi($('#lf'));
+  const pad = p.require_signature ? signaturePad($('#lsig')) : null;
+  $('#elecOn')?.addEventListener('change', (e) => { $('#lel').hidden = !e.target.checked; });
+  $('#lf').onsubmit = async (e) => {
+    e.preventDefault();
+    const signature = pad?.get();
+    const ack = !me?.ack && !!$('#ackOn')?.checked;
+    const ok = await act(async () => {
+      await api(`api/permits/${id}/lmra`, { method: 'POST', body: { kind: 'general', form: collectForm($('#lgen')), signature, ack } });
+      if (pro && $('#elecOn')?.checked) await api(`api/permits/${id}/lmra`, { method: 'POST', body: { kind: 'electrical', form: collectForm($('#lel')), signature } });
+      return true;
+    }, 'LMRA tallennettu');
+    if (ok) location.hash = `#/permits/${id}`;
+  };
+}
+
 /** Työluvan lomake ja lisäosat luettavana. Tulostuu samaan A4-tulosteeseen. */
 function permitFormView(p, f) {
   return `<div class="panel pform-view"><h2>Työkohteen vaaranarviointi</h2><div class="fgrid">${PF().base.sections.map((sec) => formSectionShort(sec, f)).join('')}</div></div>
@@ -680,7 +805,7 @@ function permitPrintSigns(p) {
   const line = '<span class="signline"></span>';
   return `<div class="panel printonly print-signs"><h3>Kuittaukset</h3><table class="ftable"><tbody>
     <tr><td>Työluvan antaja</td><td>${p.approved_by_name ? `${esc(p.approved_by_name)}, ${fmt(p.approved_at)}` : ''}</td><td>${line}</td></tr>
-    ${p.workers.map((w) => `<tr><td>Työn suorittaja: lupa käyty läpi</td><td>${esc(w.name)}</td><td>${line}</td></tr>`).join('')}
+    ${(p.ack_workers || p.workers).map((w) => `<tr><td>Työn suorittaja: lupa käyty läpi</td><td>${esc(w.name)}${w.ack ? `<div class="small">${esc(ackText(w.ack))}</div>` : ''}</td><td>${w.ack ? '' : line}</td></tr>`).join('')}
     <tr><td>Työ valmis: työkohde siivottu ja testattu</td><td>${p.completed_by_name ? `${esc(p.completed_by_name)}, ${fmt(p.completed_at)}` : 'Pvm ja klo'}</td><td>${line}</td></tr>
   </tbody></table><p class="small">Hätänumero 112. Tulostettu ${fmt(new Date().toISOString())}.</p></div>`;
 }
@@ -695,6 +820,7 @@ async function viewPermit(id, _, soft) {
     <div class="topbar"><h1>${permitIcons(p)} ${esc(p.number || p.template_name || '')} ${esc(p.title)}</h1>${permitStatusTag(p)}</div>
     ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä työtä ole kuitattu valmiiksi.</b> Kuittaa työ valmiiksi tai jatka voimassaoloa.</div>` : ''}
     ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkupyynnön.</b> Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.</div>` : ''}
+    ${lmraPrompt(p)}
     ${p.blockers.length ? `<div class="alert ${p.status === 'waiting_net' ? 'warn' : 'info'}"><b>${p.status === 'waiting_net' ? 'Työlupa odottaa NET-tilaa.' : 'Ennen myöntämistä:'}</b><ul>${p.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
     <div class="actions" style="margin-bottom:1rem">
       ${isManager() && ['draft', 'waiting_net'].includes(p.status) ? `<button class="btn ok big" id="approve" ${p.blockers.length ? 'disabled' : ''}>✔ Myönnä työlupa</button>` : ''}
@@ -728,9 +854,12 @@ async function viewPermit(id, _, soft) {
         ${fv ? '' : `<div class="panel"><h3>Tarkistuslista</h3>${Object.entries(cl).map(([k, l]) => `<div>${p.checklist[k] ? '✅' : '⬜'} ${esc(l)}</div>`).join('')}${p.checklist.notes ? `<p class="small">${esc(p.checklist.notes)}</p>` : ''}</div>`}
       </div>
     </div>
+    ${['approved', 'completed'].includes(p.status) ? permitAckPanel(p) : ''}
     ${fv ? permitFormView(p, fv) : ''}
     ${permitPrintSigns(p)}`);
   const reload = () => viewPermit(id, {}, true);
+  $('#groupAck')?.addEventListener('click', () => groupAckDialog(p, reload));
+  $$('[data-lmra]').forEach((a) => (a.onclick = () => showLmra(p, a.dataset.lmra)));
   $('#approve')?.addEventListener('click', async () => { if (await act(() => api(`api/permits/${id}/approve`, { method: 'POST' }), 'Työlupa myönnetty')) reload(); });
   $('#complete')?.addEventListener('click', async () => { if (confirm('Kuitataanko työ valmiiksi? Työalue on siivottu ja työ on päättynyt.') && await act(() => api(`api/permits/${id}/complete`, { method: 'POST' }), 'Työ kuitattu valmiiksi')) reload(); });
   $('#cancel')?.addEventListener('click', async () => { if (confirm('Perutaanko työlupa?') && await act(() => api(`api/permits/${id}/cancel`, { method: 'POST' }), 'Työlupa peruttu')) reload(); });
@@ -1791,9 +1920,10 @@ async function viewUsers() {
   const roles = isAdmin() ? ['admin', 'supervisor', 'engineer', 'operator'] : ['worker', 'contractor_admin'];
   main(`<h1>${isAdmin() ? 'Käyttäjät' : 'Henkilöstö'}</h1>
     ${isContractorAdmin() ? `<div class="alert info">Lisää työntekijä henkilöstöön. Työntekijä luo itse tunnuksensa kirjautumissivun <b>Työntekijä</b>-välilehdellä samalla sähköpostilla ja yrityskoodilla <b class="mono">${esc(ME.org.join_code)}</b>.</div>` : ''}
-    <div class="panel table-wrap"><table><thead><tr><th>Nimi</th><th>Sähköposti</th><th>Puhelin</th><th>Rooli</th><th>Tila</th><th></th></tr></thead><tbody>
+    <div class="panel table-wrap"><table><thead><tr><th>Nimi</th><th>Sähköposti</th><th>Puhelin</th><th>Rooli</th><th title="Saa sähkötyön LMRA:n">⚡ Sähköala</th><th>Tila</th><th></th></tr></thead><tbody>
       ${users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.phone || '')}</td>
         <td><select data-role="${u.id}" ${u.id === ME.user.id ? 'disabled' : ''}>${roles.map((r) => `<option value="${r}" ${sel(r, u.role)}>${ROLES[r]}</option>`).join('')}</select></td>
+        <td><label class="check"><input type="checkbox" data-elec="${u.id}" ${u.electrical_pro ? 'checked' : ''}> <span class="small">ammattilainen</span></label></td>
         <td>${!u.active ? tag('Poistettu käytöstä', 'muted') : u.registered ? tag('Aktiivinen', 'ok') : tag('Ei vielä tunnusta', 'warn')}</td>
         <td class="nowrap">${u.id !== ME.user.id ? `<button class="btn small" data-toggle="${u.id}" data-active="${u.active}">${u.active ? 'Poista käytöstä' : 'Ota käyttöön'}</button>` : ''}
           ${isAdmin() && u.id !== ME.user.id ? ` <button class="btn small ghost" data-pw="${u.id}">Vaihda salasana</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
@@ -1805,6 +1935,7 @@ async function viewUsers() {
       <button class="btn primary">Lisää</button></form>`);
   $('#uf').onsubmit = async (e) => { e.preventDefault(); if (await act(() => api('api/users', { method: 'POST', body: formData(e.target) }), 'Lisätty')) viewUsers(); };
   $$('[data-role]').forEach((s) => (s.onchange = () => act(() => api(`api/users/${s.dataset.role}`, { method: 'PUT', body: { role: s.value } }), 'Rooli vaihdettu')));
+  $$('[data-elec]').forEach((c) => (c.onchange = () => act(() => api(`api/users/${c.dataset.elec}`, { method: 'PUT', body: { electrical_pro: c.checked } }), c.checked ? 'Merkitty sähköalan ammattilaiseksi' : 'Merkintä poistettu')));
   $$('[data-toggle]').forEach((b) => (b.onclick = async () => { if (await act(() => api(`api/users/${b.dataset.toggle}`, { method: 'PUT', body: { active: b.dataset.active !== '1' } }))) viewUsers(); }));
   $$('[data-pw]').forEach((b) => (b.onclick = async () => { const pw = prompt('Uusi salasana (väh. 8 merkkiä)'); if (pw) await act(() => api(`api/users/${b.dataset.pw}`, { method: 'PUT', body: { password: pw } }), 'Salasana vaihdettu'); }));
 }
@@ -1832,6 +1963,7 @@ async function viewSettings() {
         ${isContractorAdmin() ? '<form id="lf" class="actions" style="margin-top:.6rem"><input name="code" placeholder="Tilaajan liittymiskoodi" required style="max-width:240px"><button class="btn primary">Liity tilaajaan</button></form>' : ''}
       </div>
       ${isAdmin() ? `<form class="panel" id="sf"><h3>Toimintasäännöt</h3>
+        <label class="check"><input type="checkbox" name="requireSignature" ${s.requireSignature ? 'checked' : ''}> Vaadi piirretty allekirjoitus kuittauksiin ja LMRA:han (muuten kuittaus omalla nimellä riittää)</label>
         <label class="check"><input type="checkbox" name="requireSitePermit" ${s.requireSitePermit ? 'checked' : ''}> Työmaalupa vaaditaan: työlupaa ei voi myöntää urakoitsijan henkilölle ilman voimassa olevaa työmaalupaa</label>
         <label class="check"><input type="checkbox" name="hourWarnings" ${s.hourWarnings ? 'checked' : ''}> Varoita tuntikirjauksista, joille ei ole voimassa olevaa työlupaa</label>
         <div class="field" style="margin-top:.6rem"><label>Käsiventtiilien todistuskuva NET-lukituksessa</label>

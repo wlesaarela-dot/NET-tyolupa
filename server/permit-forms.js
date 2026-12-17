@@ -345,7 +345,24 @@ function blockers(permit) {
   return out;
 }
 
+/** LMRA-lomakkeen puutteet (pakolliset osiot vastaamatta). */
+function lmraBlockers(kind, form) {
+  const def = LMRA[kind];
+  if (!def) return ['Tuntematon LMRA'];
+  const f = form || {};
+  const out = [];
+  for (const s of def.sections) {
+    if (!visible(s, f)) continue;
+    if (s.kind === 'choice' && s.required) {
+      const n = s.items.filter(([k]) => !f[`${s.key}.${k}`]).length;
+      if (n) out.push(`${s.title}: ${n} ${n === 1 ? 'kohta' : 'kohtaa'} vastaamatta`);
+    }
+    if (s.kind === 'fields' && s.required) for (const [k, l] of s.items) if (!String(f[`${s.key}.${k}`] ?? '').trim()) out.push(`${s.title}: "${l}" puuttuu`);
+  }
+  return out;
+}
+
 /** Lomakemäärittelyt käyttöliittymälle (/api/me). */
 const catalog = () => ({ base: BASE, addons: ADDONS, resp: RESP, lmra: LMRA });
 
-module.exports = { BASE, ADDONS, LMRA, RESP, addonsOf, blockers, workdays, catalog, isV2, visible };
+module.exports = { BASE, ADDONS, LMRA, RESP, addonsOf, blockers, lmraBlockers, workdays, catalog, isV2, visible };

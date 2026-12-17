@@ -407,3 +407,9 @@ table.ftable tr.risk td:first-child { border-left: 3px solid var(--text); paddin
   .grid { gap: 6pt; }
 }
 .addon-hint { margin-left: .4rem; }
+
+/* Kuittaukset ja LMRA */
+.lmra-cta { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.sigpad { display: flex; flex-direction: column; align-items: flex-start; gap: .4rem; }
+.sigpad canvas { width: 100%; max-width: 600px; aspect-ratio: 10 / 3; background: #fff; border: 1px solid var(--border); border-radius: 2px; touch-action: none; }
+table.ftable th { text-align: left; font-size: .8rem; color: var(--muted); font-weight: 600; padding: .2rem .3rem; }

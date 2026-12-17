@@ -91,7 +91,7 @@ function nextNumber(table, orgId, prefix) {
 // netPhotoPolicy: käsiventtiilin todistuskuva 'required' (pakollinen) tai 'recommended' (vahva suositus)
 // lockNoPolicy: lukon numero 'required' (pakollinen kuitattaessa) tai 'optional'
 // netSendLeadMinutes: aikataulutettu NET-lista siirtyy operaattorien tabletille näin monta minuuttia ennen lukituksen alkua
-const DEFAULT_SETTINGS = { requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required', lockNoPolicy: 'required', netSendLeadMinutes: 60 };
+const DEFAULT_SETTINGS = { requireSignature: false, requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required', lockNoPolicy: 'required', netSendLeadMinutes: 60 };
 function orgSettings(orgId) {
   const row = q.get(`SELECT settings FROM orgs WHERE id=?`, orgId);
   const s = { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.settings || '{}') : {}) };
