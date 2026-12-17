@@ -1,5 +1,5 @@
 // Liiketoimintasääntöjen päästä päähän -testit: npm test
-const { test } = require('node:test');
+const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -104,7 +104,7 @@ test('koko työlupa- ja NET-prosessi säännöt mukaan lukien', async () => {
   r = await op('POST', `/api/nets/${net.id}/points/${pts[0].id}/remove`);
   assert.equal(r.status, 409);
 
-  // Purkuilmoitus menee työntekijälle
+  // Purkupyyntö menee työntekijälle
   assert.equal((await cust('POST', `/api/nets/${net.id}/release-request`, { reason: 'Prosessihäiriö' })).status, 200);
   const notes = (await worker('GET', '/api/notifications')).body;
   assert.ok(notes.some((x) => x.title.includes('purkaa') && x.level === 'danger'));
@@ -150,5 +150,32 @@ test('työmaalupavaatimuksen voi kytkeä pois asetuksista', async () => {
   const other = client();
   await other('POST', '/api/register/customer', { orgName: 'T3', name: 'B', email: 'b@t.fi', password: 'salasana1' });
   assert.equal((await other('GET', `/api/permits/${p.id}`)).status, 404);
-  server.close();
 });
+
+test('laiterakenne puuna: tuonti ja silmukan esto', async () => {
+  const c = client();
+  await c('POST', '/api/register/customer', { orgName: 'Puu Oy', name: 'Admin', email: 'puu@t.fi', password: 'salasana1' });
+  const plant = (await c('POST', '/api/plants', { name: 'Laitos P' })).body;
+  // Alalaite ennen yläpositiota samassa listassa, yksi tuntematon yläpositio
+  let r = await c('POST', `/api/plants/${plant.id}/equipment/import`, { rows: [
+    { position: '310-M-1', name: 'Moottori', parent: '310-P-1' },
+    { position: '310-P-1', name: 'Pumppu', parent: '310' },
+    { position: '310', name: 'Järjestelmä' },
+    { position: 'X-1', name: 'Orpo', parent: 'EI-OLE' },
+  ] });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.created, 3);
+  assert.equal(r.body.skipped.length, 1);
+  const eqs = (await c('GET', `/api/plants/${plant.id}/equipment`)).body;
+  const by = Object.fromEntries(eqs.map((e) => [e.position, e]));
+  assert.equal(by['310-M-1'].parent_id, by['310-P-1'].id);
+  assert.equal(by['310-P-1'].parent_id, by['310'].id);
+  // Järjestelmää ei voi siirtää oman alalaitteensa alle
+  r = await c('PUT', `/api/equipment/${by['310'].id}`, { parent_id: by['310-M-1'].id });
+  assert.equal(r.status, 400);
+  // Yläposition poisto siirtää ylimmälle tasolle
+  r = await c('PUT', `/api/equipment/${by['310-P-1'].id}`, { parent_id: '' });
+  assert.equal(r.body.parent_id, null);
+});
+
+after(() => server.close());
