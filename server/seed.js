@@ -1,0 +1,65 @@
+// Esimerkkiaineisto kokeilua varten: npm run seed
+const crypto = require('crypto');
+const { q } = require('./db');
+const { DEFAULT_SETTINGS } = require('./services');
+
+if (q.get(`SELECT id FROM orgs LIMIT 1`)) { console.log('Tietokannassa on jo dataa, esimerkkiaineistoa ei lisätty.'); process.exit(0); }
+
+const hash = (pw) => { const s = crypto.randomBytes(16).toString('hex'); return `${s}:${crypto.scryptSync(pw, s, 64).toString('hex')}`; };
+const PW = hash('demo1234');
+const iso = (h) => new Date(Date.now() + h * 3600000).toISOString();
+
+const cust = q.run(`INSERT INTO orgs (name,kind,business_id,join_code,display_token,settings) VALUES ('Esimerkki Tehdas Oy','customer','1234567-8','TEHDAS01','demo-naytto',?)`, JSON.stringify(DEFAULT_SETTINGS)).lastInsertRowid;
+const cont = q.run(`INSERT INTO orgs (name,kind,business_id,join_code) VALUES ('Asennus ja Huolto Oy','contractor','8765432-1','ASENNUS1')`).lastInsertRowid;
+q.run(`INSERT INTO org_links (customer_id,contractor_id) VALUES (?,?)`, cust, cont);
+
+const user = (org, email, name, role, pw = PW, phone = null) => q.run(`INSERT INTO users (org_id,email,name,role,password_hash,phone) VALUES (?,?,?,?,?,?)`, org, email, name, role, pw, phone).lastInsertRowid;
+const admin = user(cust, 'admin@demo.fi', 'Anna Admin', 'admin');
+const tj = user(cust, 'tj@demo.fi', 'Timo Työnjohtaja', 'supervisor');
+const op = user(cust, 'valvomo@demo.fi', 'Ville Valvomo', 'operator');
+user(cont, 'urakoitsija@demo.fi', 'Ulla Urakoitsija', 'contractor_admin');
+const matti = user(cont, 'matti@demo.fi', 'Matti Asentaja', 'worker', PW, '040 123 4567');
+const pekka = user(cont, 'pekka@demo.fi', 'Pekka Hitsaaja', 'worker', null); // kutsuttu, ei vielä tunnusta
+
+const plant = q.run(`INSERT INTO plants (org_id,name,location,description) VALUES (?,?,?,?)`, cust, 'Voimalaitos 1', 'Teollisuustie 1', 'Kattilalaitos ja apujärjestelmät').lastInsertRowid;
+q.run(`INSERT INTO plants (org_id,name,location) VALUES (?,?,?)`, cust, 'Vedenkäsittely', 'Teollisuustie 3');
+const eq = (pos, name, type, energy) => q.run(`INSERT INTO equipment (plant_id,position,name,type,energy_sources) VALUES (?,?,?,?,?)`, plant, pos, name, type, energy).lastInsertRowid;
+const p101 = eq('310-P-101', 'Syöttövesipumppu 1', 'Keskipakopumppu', 'Sähkö 400 V (M1), paine 25 bar, lämpö 140 °C');
+eq('310-P-102', 'Syöttövesipumppu 2', 'Keskipakopumppu', 'Sähkö 400 V (M2), paine 25 bar');
+const t01 = eq('320-T-001', 'Lauhdesäiliö', 'Säiliö', 'Paine, lämpö, kemikaalit (hydratsiini)');
+eq('330-K-001', 'Ilmakompressori', 'Ruuvikompressori', 'Sähkö 400 V, paineilma 8 bar');
+
+const net = q.run(`INSERT INTO net_forms (org_id,plant_id,number,title,description,status,created_by) VALUES (?,?,?,?,?,?,?)`,
+  cust, plant, `NET-${new Date().getFullYear()}-0001`, 'Syöttövesipumppu 1 laakerinvaihto', 'Pumppu erotetaan sähköstä ja prosessista.', 'isolating', tj).lastInsertRowid;
+const pt = (seq, equipment, point, energy, method, status) => q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,status,isolated_by,isolated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+  net, seq, equipment, point, energy, method, status === 'pending' ? null : `L-${100 + seq}`, status, status === 'pending' ? null : op, status === 'pending' ? null : iso(-1));
+pt(1, p101, 'Moottorilähtö M1, kytkin Q1 (MCC-1)', 'Sähkö', 'Lukitus + jännitteettömyyden toteaminen', 'isolated');
+pt(2, p101, 'Imuventtiili 310-V-101', 'Paine', 'Venttiilin lukitus kiinni', 'isolated');
+pt(3, p101, 'Painepuolen venttiili 310-V-102', 'Paine', 'Venttiilin lukitus kiinni', 'pending');
+pt(4, p101, 'Tyhjennysventtiili 310-V-103', 'Paine / lämpö', 'Auki ja paineettomuuden toteaminen', 'pending');
+
+const permit = q.run(`INSERT INTO permits (org_id,plant_id,equipment_id,contractor_id,number,type,work_number,title,description,location,valid_from,valid_to,requires_net,net_id,status,created_by,checklist) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  cust, plant, p101, cont, `TL-${new Date().getFullYear()}-0001`, 'general', 'WO-24017', 'Syöttövesipumpun laakerinvaihto', 'Vaihdetaan pumpun NDE- ja DE-laakerit.', 'Pumppuhalli, taso 0',
+  iso(0), iso(10), 1, net, 'waiting_net', tj, '{}').lastInsertRowid;
+q.run(`INSERT INTO permit_workers VALUES (?,?)`, permit, matti);
+
+const hot = q.run(`INSERT INTO permits (org_id,plant_id,equipment_id,contractor_id,number,type,work_number,title,location,valid_from,valid_to,requires_net,status,created_by,approved_by,approved_at,checklist) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  cust, plant, t01, cont, `TT-${new Date().getFullYear()}-0001`, 'hot', 'WO-24018', 'Kannakkeen hitsaus lauhdesäiliön viereen', 'Kattilahalli, taso +6',
+  iso(-3), iso(1.5), 0, 'approved', tj, tj, iso(-3), JSON.stringify({ fire_watch: true, extinguishers: true, area_cleared: true })).lastInsertRowid;
+q.run(`INSERT INTO permit_workers VALUES (?,?)`, hot, matti);
+
+q.run(`INSERT INTO site_permits (customer_id,contractor_id,worker_id,valid_from,valid_to,induction_date,card_info,status,applied_by,decided_by,decided_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+  cust, cont, matti, iso(-24 * 30), iso(24 * 60), iso(-24 * 30).slice(0, 10), 'Työturvallisuuskortti, tulityökortti', 'approved', matti, admin, iso(-24 * 29));
+q.run(`INSERT INTO site_permits (customer_id,contractor_id,worker_id,valid_from,valid_to,card_info,status,applied_by) VALUES (?,?,?,?,?,?,?,?)`,
+  cust, cont, pekka, iso(0), iso(24 * 30), 'Työturvallisuuskortti', 'pending', matti);
+
+q.run(`INSERT INTO hour_entries (customer_id,contractor_id,worker_id,work_number,permit_id,start_at,end_at,hours,description,status,entered_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+  cust, cont, matti, 'WO-24018', hot, iso(-2.5), iso(-0.5), 2, 'Kannakkeen sovitus ja hitsaus', 'submitted', matti);
+q.run(`INSERT INTO hour_entries (customer_id,contractor_id,worker_id,work_number,start_at,end_at,hours,description,warning,status,entered_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+  cust, cont, matti, 'WO-24017', iso(-26), iso(-22), 4, 'Valmistelut', 'Tunteja merkitty ajalle, jolloin työlupa ei ollut voimassa', 'submitted', matti);
+
+console.log(`Esimerkkiaineisto lisätty. Salasana kaikille: demo1234
+  Tilaaja:     admin@demo.fi (pääkäyttäjä), tj@demo.fi (työnjohtaja), valvomo@demo.fi (valvomo/kenttä)
+  Urakoitsija: urakoitsija@demo.fi, työntekijä matti@demo.fi
+  Valvomonäyttö: /board.html?t=demo-naytto
+  Tilaajan liittymiskoodi TEHDAS01, urakoitsijan koodi ASENNUS1 (pekka@demo.fi voi luoda tunnuksen)`);

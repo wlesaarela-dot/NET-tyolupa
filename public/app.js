@@ -1,0 +1,894 @@
+/* TYÖLUPA – selainsovellus (SPA + PWA) */
+'use strict';
+
+// ======================= Apurit =======================
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (iso) => (iso ? new Date(iso).toLocaleString('fi-FI', { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–');
+const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('fi-FI') : '–');
+const toLocalInput = (iso) => { if (!iso) return ''; const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+const fromLocalInput = (v) => (v ? new Date(v).toISOString() : null);
+const sel = (v, cur) => (String(v) === String(cur ?? '') ? 'selected' : '');
+const fmtH = (h) => (Math.round((h || 0) * 100) / 100).toLocaleString('fi-FI');
+const isoIn = (hours) => new Date(Date.now() + hours * 3600000).toISOString();
+
+class ApiError extends Error { constructor(m, details, status) { super(m); this.details = details; this.status = status; } }
+async function api(path, { method = 'GET', body, form } = {}) {
+  const opts = { method, headers: {}, credentials: 'same-origin' };
+  if (form) opts.body = form;
+  else if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== 'api/auth/login') { ME = null; renderAuth(); throw new ApiError(data.error || 'Kirjaudu sisään', null, 401); }
+  if (!r.ok) throw new ApiError(data.error || 'Virhe', data.details, r.status);
+  return data;
+}
+function toast(msg, level = 'info', details) {
+  const el = document.createElement('div');
+  el.className = `toast ${level}`;
+  el.innerHTML = `<div>${esc(msg)}</div>${details?.length ? `<ul>${details.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}`;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), details?.length ? 9000 : 4500);
+}
+const showErr = (e) => { if (e.status !== 401) toast(e.message, 'danger', e.details); };
+/** Painikkeen toiminto virheenkäsittelyllä */
+async function act(fn, okMsg) {
+  try { const r = await fn(); if (okMsg) toast(okMsg, 'success'); return r; } catch (e) { showErr(e); return undefined; }
+}
+const formData = (form) => {
+  const o = {};
+  for (const el of form.elements) {
+    if (!el.name || el.disabled) continue;
+    if (el.type === 'checkbox') { if (el.dataset.multi) { (o[el.name] ||= []); if (el.checked) o[el.name].push(el.value); } else o[el.name] = el.checked; }
+    else if (el.type === 'datetime-local') o[el.name] = fromLocalInput(el.value);
+    else if (el.multiple) o[el.name] = [...el.selectedOptions].map((x) => x.value);
+    else if (el.type !== 'file') o[el.name] = el.value;
+  }
+  return o;
+};
+const tag = (label, cls) => `<span class="tag ${cls}">${esc(label)}</span>`;
+
+// ======================= Sanastot =======================
+const PERMIT_TYPES = { general: 'Yleinen työlupa', hot: 'Tulityölupa', tank: 'Säiliötyölupa', excavation: 'Kaivuutyölupa' };
+const PERMIT_ICON = { general: '🛠', hot: '🔥', tank: '🛢', excavation: '⛏' };
+const PERMIT_STATUS = { draft: ['Odottaa myöntämistä', 'info'], waiting_net: ['Odottaa NET-tilaa', 'violet'], approved: ['Voimassa', 'ok'], completed: ['Kuitattu valmiiksi', 'muted'], cancelled: ['Peruttu', 'muted'], template: ['Pohja', 'muted'] };
+const NET_STATUS = { draft: ['Luonnos', 'info'], isolating: ['Lukitus käynnissä', 'warn'], ready: ['NET-tila valmis', 'ok'], release_requested: ['Purkuilmoitus lähetetty', 'danger'], releasing: ['Purku käynnissä', 'danger'], released: ['Purettu', 'muted'], template: ['Pohja', 'muted'] };
+const POINT_STATUS = { pending: ['Odottaa lukitusta', 'muted'], isolated: ['Lukittu', 'warn'], verified: ['0-energia varmistettu', 'ok'], removed: ['Lukitus poistettu', 'info'] };
+const SITE_STATUS = { pending: ['Odottaa käsittelyä', 'warn'], approved: ['Hyväksytty', 'ok'], rejected: ['Hylätty', 'danger'], revoked: ['Peruttu', 'muted'] };
+const HOUR_STATUS = { submitted: ['Odottaa kuittausta', 'warn'], approved: ['Kuitattu', 'ok'], rejected: ['Hylätty', 'danger'] };
+const ROLES = { admin: 'Pääkäyttäjä', supervisor: 'Työnjohtaja', operator: 'Valvomo / kenttä', contractor_admin: 'Urakoitsijan pääkäyttäjä', worker: 'Työntekijä' };
+const ENERGY = ['Sähkö', 'Paine', 'Hydrauliikka', 'Pneumatiikka', 'Lämpö', 'Kemikaali', 'Mekaaninen / painovoima', 'Säteily', 'Muu'];
+const METHODS = ['Lukitus + jännitteettömyyden toteaminen', 'Venttiilin lukitus kiinni', 'Sokeointi / laipan irrotus', 'Paineen poisto ja toteaminen', 'Tyhjennys ja huuhtelu', 'Mekaaninen tuenta / salpaus', 'Muu'];
+const CHECKLISTS = {
+  general: { risk_assessment: 'Riskinarviointi tehty', ppe: 'Suojaimet määritetty', area_marked: 'Työalue eristetty ja merkitty', control_room: 'Valvomolle ilmoitettu', tools_ok: 'Työvälineet tarkastettu' },
+  hot: { fire_watch: 'Tulityövartija nimetty', extinguishers: 'Alkusammuttimet paikalla', area_cleared: 'Palava materiaali poistettu tai suojattu', gas_measured: 'Kaasumittaus tehty', fire_alarm: 'Paloilmoitin huomioitu / ohitettu', post_watch: 'Jälkivartiointi (väh. 60 min) sovittu', hot_card: 'Tekijöillä voimassa oleva tulityökortti' },
+  tank: { isolated: 'Säiliö erotettu (sokeointi / lukitus)', emptied: 'Säiliö tyhjennetty ja huuhdeltu', gas_measured: 'Happi-, kaasu- ja myrkkymittaus tehty', ventilation: 'Tuuletus järjestetty', guard: 'Vartija säiliön ulkopuolella', rescue: 'Pelastussuunnitelma ja -välineet', lighting: 'Turvajännitteinen valaistus' },
+  excavation: { cables: 'Kaapelinäytöt tehty', pipes: 'Putki- ja johtokartat tarkistettu', shoring: 'Kaivannon tuenta / luiskaus suunniteltu', barriers: 'Kaivanto aidattu ja merkitty', traffic: 'Liikennejärjestelyt sovittu', soil: 'Maaperän pilaantuneisuus selvitetty' },
+};
+
+// ======================= Tila =======================
+let ME = null;           // { user, org, unread, vapidKey }
+let currentRoute = null; // { live: [...], id, run }
+let es = null;
+const role = () => ME?.user.role;
+const isCustomer = () => ['admin', 'supervisor', 'operator'].includes(role());
+const isManager = () => ['admin', 'supervisor'].includes(role());
+const isAdmin = () => role() === 'admin';
+const isContractorAdmin = () => role() === 'contractor_admin';
+
+// ======================= Teema =======================
+function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); $('meta[name=theme-color]').content = t === 'dark' ? '#0f1216' : '#f3f5f8'; }
+const themeSwitch = () => `<label class="switch"><input type="checkbox" id="themeToggle" ${document.documentElement.dataset.theme === 'dark' ? 'checked' : ''}><span class="tr"></span><span>Tumma tila</span></label>`;
+function bindTheme(root = document) { const t = $('#themeToggle', root); if (t) t.onchange = () => setTheme(t.checked ? 'dark' : 'light'); }
+
+// ======================= Kirjautuminen / rekisteröinti =======================
+function renderAuth(mode = 'login') {
+  if (es) { es.close(); es = null; }
+  const forms = {
+    login: `<form id="f"><div class="field"><label>Sähköposti</label><input name="email" type="email" required autocomplete="username"></div>
+      <div class="field"><label>Salasana</label><input name="password" type="password" required autocomplete="current-password"></div>
+      <button class="btn primary big" style="width:100%">Kirjaudu</button></form>`,
+    customer: `<p class="muted small">Tilaaja (laitoksen omistaja) luo yrityksen tilin ja on sen pääkäyttäjä.</p><form id="f">
+      <div class="field"><label>Yrityksen nimi</label><input name="orgName" required></div>
+      <div class="field"><label>Y-tunnus</label><input name="businessId"></div>
+      <div class="field"><label>Oma nimi</label><input name="name" required></div>
+      <div class="field"><label>Sähköposti</label><input name="email" type="email" required></div>
+      <div class="field"><label>Puhelin</label><input name="phone"></div>
+      <div class="field"><label>Salasana (väh. 8 merkkiä)</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+      <button class="btn primary big" style="width:100%">Luo tilaajan tili</button></form>`,
+    contractor: `<p class="muted small">Urakoitsija tai toimittaja luo yrityksen tunnukset. Tilaajan liittymiskoodin saat tilaajalta.</p><form id="f">
+      <div class="field"><label>Yrityksen nimi</label><input name="orgName" required></div>
+      <div class="field"><label>Y-tunnus</label><input name="businessId"></div>
+      <div class="field"><label>Tilaajan liittymiskoodi</label><input name="customerCode" placeholder="esim. TEHDAS01"></div>
+      <div class="field"><label>Oma nimi</label><input name="name" required></div>
+      <div class="field"><label>Sähköposti</label><input name="email" type="email" required></div>
+      <div class="field"><label>Puhelin</label><input name="phone"></div>
+      <div class="field"><label>Salasana (väh. 8 merkkiä)</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+      <button class="btn primary big" style="width:100%">Luo urakoitsijan tili</button></form>`,
+    worker: `<p class="muted small">Työnantajasi on lisännyt sinut henkilöstöönsä. Luo tunnus samalla sähköpostilla ja työnantajasi yrityskoodilla.</p><form id="f">
+      <div class="field"><label>Työnantajan yrityskoodi</label><input name="contractorCode" required></div>
+      <div class="field"><label>Sähköposti</label><input name="email" type="email" required></div>
+      <div class="field"><label>Nimi</label><input name="name"></div>
+      <div class="field"><label>Puhelin</label><input name="phone"></div>
+      <div class="field"><label>Salasana (väh. 8 merkkiä)</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+      <button class="btn primary big" style="width:100%">Luo tunnus</button></form>`,
+  };
+  const url = { login: 'api/auth/login', customer: 'api/register/customer', contractor: 'api/register/contractor', worker: 'api/register/worker' };
+  $('#app').innerHTML = `<div class="auth-wrap"><div class="auth">
+    <div class="brand"><img src="icon.svg" alt=""><div>TYÖLUPA<small>Työluvat · NET · työmaaluvat</small></div></div>
+    <div class="panel">
+      <div class="tabs">${[['login', 'Kirjaudu'], ['customer', 'Uusi tilaaja'], ['contractor', 'Uusi urakoitsija'], ['worker', 'Työntekijä']].map(([k, l]) => `<button data-mode="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${forms[mode]}
+    </div>
+    <div class="center">${themeSwitch()}</div>
+  </div></div>`;
+  bindTheme();
+  $$('[data-mode]').forEach((b) => (b.onclick = () => renderAuth(b.dataset.mode)));
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    const ok = await act(() => api(url[mode], { method: 'POST', body: formData(e.target) }));
+    if (ok) boot();
+  };
+}
+
+// ======================= Runko =======================
+function navItems() {
+  const items = [['#/', '🏠', 'Etusivu']];
+  if (isCustomer()) {
+    items.push(['#/permits', '📋', 'Työluvat'], ['#/nets', '🔒', 'NET-tilat'], ['#/templates', '🗂', 'Pohjat'], ['sep'],
+      ['#/site-permits', '🪪', 'Työmaaluvat'], ['#/hours', '⏱', 'Työtunnit'], ['sep'],
+      ['#/plants', '🏭', 'Laitokset ja konekanta'], ['#/files', '📁', 'Tiedostot ja PI-kaaviot'], ['sep']);
+    if (isAdmin()) items.push(['#/users', '👥', 'Käyttäjät']);
+  } else if (isContractorAdmin()) {
+    items.push(['#/permits', '📋', 'Työluvat'], ['#/site-permits', '🪪', 'Työmaaluvat'], ['#/hours', '⏱', 'Työtunnit'], ['sep'], ['#/users', '👥', 'Henkilöstö']);
+  } else {
+    items.push(['#/permits', '📋', 'Omat työluvat'], ['#/hours', '⏱', 'Omat tunnit'], ['#/site-permits', '🪪', 'Työmaaluvat']);
+  }
+  items.push(['#/notifications', '🔔', 'Ilmoitukset', 'notif'], ['#/settings', '⚙', 'Asetukset']);
+  return items;
+}
+function renderShell() {
+  $('#app').innerHTML = `
+  <div class="mobile-bar noprint"><button class="btn small" id="menuBtn">☰</button><span class="title">TYÖLUPA</span><a href="#/notifications" class="btn small">🔔 <span id="unreadM"></span></a></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand"><img src="icon.svg" alt=""><div>TYÖLUPA<small>${esc(ME.org.name)}</small></div></div>
+      <nav class="nav">${navItems().map(([h, i, l, k]) => (h === 'sep' ? '<div class="sep"></div>'
+        : `<a href="${h}" data-nav="${h}"><span class="ico">${i}</span>${l}${k === 'notif' ? '<span class="badge-dot" id="unread"></span>' : ''}</a>`)).join('')}</nav>
+      <div class="foot">${esc(ME.user.name)}<br>${esc(ROLES[ME.user.role])}<br><br>${themeSwitch()}<br><br><a href="#" id="logout">Kirjaudu ulos</a></div>
+    </aside>
+    <main class="main" id="main"></main>
+  </div>`;
+  bindTheme();
+  $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
+  $('#logout').onclick = async (e) => { e.preventDefault(); await api('api/auth/logout', { method: 'POST' }).catch(() => {}); ME = null; location.hash = '#/'; renderAuth(); };
+  setUnread(ME.unread);
+}
+function setUnread(n) {
+  ME.unread = n;
+  for (const id of ['unread', 'unreadM']) { const el = $('#' + id); if (el) { el.textContent = n || ''; el.style.display = n ? '' : 'none'; } }
+}
+const main = (html) => { $('#main').innerHTML = html; window.scrollTo?.(0, 0); };
+const keepScroll = (html) => { const y = window.scrollY; $('#main').innerHTML = html; window.scrollTo(0, y); };
+
+// ======================= Reititys =======================
+const ROUTES = [
+  [/^\/$/, viewDashboard, ['permit', 'net', 'site_permit', 'hours']],
+  [/^\/permits$/, viewPermits, ['permit']],
+  [/^\/permits\/new$/, viewPermitForm],
+  [/^\/permits\/(\d+)\/edit$/, viewPermitForm],
+  [/^\/permits\/(\d+)$/, viewPermit, ['permit', 'net']],
+  [/^\/nets$/, viewNets, ['net']],
+  [/^\/nets\/new$/, viewNetNew],
+  [/^\/nets\/(\d+)$/, viewNet, ['net', 'permit']],
+  [/^\/templates$/, viewTemplates],
+  [/^\/plants$/, viewPlants],
+  [/^\/plants\/(\d+)$/, viewPlant],
+  [/^\/equipment\/(\d+)$/, viewEquipment],
+  [/^\/files$/, viewFiles],
+  [/^\/site-permits$/, viewSitePermits, ['site_permit']],
+  [/^\/hours$/, viewHours, ['hours']],
+  [/^\/users$/, viewUsers],
+  [/^\/settings$/, viewSettings],
+  [/^\/notifications$/, viewNotifications],
+];
+function parseHash() {
+  const h = location.hash.replace(/^#/, '') || '/';
+  const [p, qs] = h.split('?');
+  return { path: p || '/', query: Object.fromEntries(new URLSearchParams(qs || '')) };
+}
+async function route(soft = false) {
+  if (!ME) return;
+  const { path, query } = parseHash();
+  $('#sidebar')?.classList.remove('open');
+  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === '#' + path || (path !== '/' && ('#' + path).startsWith(a.dataset.nav) && a.dataset.nav !== '#/')));
+  for (const [re, fn, live] of ROUTES) {
+    const m = path.match(re);
+    if (m) {
+      currentRoute = { live: live || [], id: m[1] ? Number(m[1]) : null, run: () => fn(m[1] ? Number(m[1]) : null, query, true) };
+      try { await fn(m[1] ? Number(m[1]) : null, query, soft); } catch (e) { showErr(e); if (!soft) main(`<div class="alert danger">${esc(e.message)}</div>`); }
+      return;
+    }
+  }
+  main('<h1>Sivua ei löytynyt</h1>');
+}
+window.addEventListener('hashchange', () => route());
+
+// Reaaliaikaiset päivitykset
+let refreshTimer = null;
+function connectEvents() {
+  if (es) es.close();
+  es = new EventSource('api/events');
+  // Virta katkeaa välillä (Firebase Hostingin 60 s raja). Uudelleenyhdistäessä
+  // haetaan näkymä uudelleen, jotta katkon aikana tulleet muutokset eivät jää näkymättä.
+  let opened = false;
+  es.onopen = () => {
+    if (opened && currentRoute && !$('#main [data-dirty]')) { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => currentRoute.run(), 250); }
+    opened = true;
+  };
+  es.onmessage = (ev) => {
+    const e = JSON.parse(ev.data);
+    if (e.type === 'notification') {
+      toast(e.title + (e.body ? ` – ${e.body}` : ''), e.level || 'info');
+      setUnread((ME.unread || 0) + 1);
+      return;
+    }
+    if (!currentRoute || !currentRoute.live.includes(e.type)) return;
+    if ($('#main [data-dirty]')) return; // ei päivitetä kesken lomakkeen täytön
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => currentRoute.run(), 250);
+  };
+}
+// Merkitse lomake muokatuksi, jotta reaaliaikainen päivitys ei pyyhi syötettä
+document.addEventListener('input', (e) => { const f = e.target.closest('form'); if (f && !f.hasAttribute('data-nodirty')) f.setAttribute('data-dirty', ''); });
+
+// ======================= Etusivu =======================
+async function viewDashboard(_, __, soft) {
+  const d = await api('api/dashboard');
+  const r = soft ? keepScroll : main;
+  if (!isCustomer()) {
+    const permits = await api('api/permits?status=open');
+    return r(`<div class="topbar"><h1>Hei ${esc(ME.user.name.split(' ')[0])}</h1>
+        ${isContractorAdmin() ? '<a class="btn primary" href="#/permits/new">+ Uusi työlupahakemus</a>' : ''}
+        <a class="btn" href="#/hours">⏱ Kirjaa tunnit</a></div>
+      ${pushPrompt()}
+      ${d.expiring.length ? `<div class="alert warn"><b>Vanhenevat työluvat</b><ul>${d.expiring.map((p) => `<li><a href="#/permits/${p.id}">${esc(p.number)} ${esc(p.title)}</a> – ${fmt(p.valid_to)}</li>`).join('')}</ul></div>` : ''}
+      <h2>${role() === 'worker' ? 'Omat työluvat' : 'Avoimet työluvat'}</h2>
+      ${permitCards(permits) || '<p class="muted">Ei avoimia työlupia.</p>'}`);
+  }
+  const netCount = Object.fromEntries(d.nets.map((n) => [n.status, n.n]));
+  const [nets, expiringList] = [await api('api/nets?status=open'), d.expiring];
+  r(`<div class="topbar"><h1>Tilannekuva</h1>
+      ${isManager() ? '<a class="btn primary" href="#/permits/new">+ Uusi työlupa</a><a class="btn" href="#/nets/new">+ Uusi NET</a>' : ''}
+      ${ME.org.display_token ? `<a class="btn" target="_blank" href="board.html?t=${esc(ME.org.display_token)}">📺 Valvomonäyttö</a>` : ''}</div>
+    ${pushPrompt()}
+    <div class="grid cols-4">
+      <a class="stat ok" href="#/permits?status=approved"><div class="n">${d.approved}</div><div class="l">Voimassa olevat työluvat</div></a>
+      <a class="stat ${d.waiting_net ? 'warn' : ''}" href="#/permits?status=waiting_net"><div class="n">${d.waiting_net}</div><div class="l">Odottaa NET-tilaa</div></a>
+      <a class="stat info" href="#/permits?status=draft"><div class="n">${d.draft}</div><div class="l">Odottaa myöntämistä</div></a>
+      <a class="stat ${expiringList.length ? 'danger' : ''}" href="#/permits?status=approved"><div class="n">${expiringList.length}</div><div class="l">Vanhenee pian / vanhentunut</div></a>
+      <a class="stat ${netCount.isolating ? 'warn' : ''}" href="#/nets"><div class="n">${(netCount.isolating || 0) + (netCount.draft || 0)}</div><div class="l">NET lukitus kesken</div></a>
+      <a class="stat ok" href="#/nets"><div class="n">${netCount.ready || 0}</div><div class="l">NET-tiloja voimassa</div></a>
+      <a class="stat ${d.site_pending ? 'warn' : ''}" href="#/site-permits"><div class="n">${d.site_pending}</div><div class="l">Työmaalupahakemukset</div></a>
+      <a class="stat ${d.hour_warnings ? 'danger' : ''}" href="#/hours"><div class="n">${d.hours_pending}</div><div class="l">Tuntikirjaukset kuitattavana${d.hour_warnings ? ` · ${d.hour_warnings} varoitusta` : ''}</div></a>
+    </div>
+    ${expiringList.length ? `<div class="alert danger" style="margin-top:1rem"><b>Työluvat, jotka vanhenevat pian tai ovat vanhentuneet ilman kuittausta</b><ul>${expiringList.map((p) => `<li><a href="#/permits/${p.id}">${esc(p.number)} ${esc(p.title)}</a> – voimassa ${fmt(p.valid_to)} asti ${new Date(p.valid_to) < new Date() ? tag('VANHENTUNUT', 'solid danger') : ''}</li>`).join('')}</ul></div>` : ''}
+    <h2>Avoimet NET-tilat</h2>
+    ${netTable(nets) || '<p class="muted">Ei avoimia NET-tiloja.</p>'}`);
+}
+function pushPrompt() {
+  if (!('Notification' in window) || Notification.permission !== 'default' || localStorage.getItem('pushDismissed')) return '';
+  setTimeout(() => {
+    $('#pushYes')?.addEventListener('click', enablePush);
+    $('#pushNo')?.addEventListener('click', () => { localStorage.setItem('pushDismissed', '1'); $('#pushAlert').remove(); });
+  });
+  return `<div class="alert info" id="pushAlert">Ota push-ilmoitukset käyttöön, niin saat tiedon NET-tilan purkuilmoituksista ja vanhenevista luvista myös sovelluksen ollessa kiinni.
+    <div class="actions" style="margin-top:.5rem"><button class="btn small primary" id="pushYes">Ota käyttöön</button><button class="btn small ghost" id="pushNo">Ei nyt</button></div></div>`;
+}
+
+// ======================= Työluvat =======================
+function permitStatusTag(p) {
+  const [l, c] = PERMIT_STATUS[p.status] || [p.status, 'muted'];
+  let extra = '';
+  if (p.status === 'approved' && p.valid_to && new Date(p.valid_to) < new Date()) extra = ' ' + tag('Vanhentunut', 'solid danger');
+  else if (p.status === 'approved' && p.valid_to && new Date(p.valid_to) - new Date() < (ME.org.settings?.expiryWarnMinutes || 120) * 60000) extra = ' ' + tag('Vanhenee pian', 'warn');
+  return tag(l, c) + extra;
+}
+function permitCards(list) {
+  if (!list.length) return '';
+  return `<div class="card-list">${list.map((p) => {
+    const expired = p.status === 'approved' && p.valid_to && new Date(p.valid_to) < new Date();
+    return `<a class="pcard s-${p.status} ${expired ? 'expired' : ''}" href="#/permits/${p.id}">
+      <div class="row1"><span>${PERMIT_ICON[p.type]}</span><span class="t">${esc(p.title)}</span>${permitStatusTag(p)}</div>
+      <div class="small muted">${esc(p.number || '')} · ${esc(PERMIT_TYPES[p.type])}${p.work_number ? ` · työnro ${esc(p.work_number)}` : ''}${p.plant_name ? ` · ${esc(p.plant_name)}` : ''}</div>
+      <div class="small">${fmt(p.valid_from)} – ${fmt(p.valid_to)}${p.worker_names ? ` · 👷 ${esc(p.worker_names)}` : ''}</div>
+      ${p.requires_net ? `<div class="small" style="margin-top:.3rem">NET: ${p.net_number ? `${esc(p.net_number)} ${tag(NET_STATUS[p.net_status]?.[0] || '', NET_STATUS[p.net_status]?.[1] || 'muted')}` : tag('NET-kaavake puuttuu', 'warn')}</div>` : ''}
+    </a>`;
+  }).join('')}</div>`;
+}
+async function viewPermits(_, query, soft) {
+  const status = query.status ?? 'open';
+  const qs = new URLSearchParams({ ...(status ? { status } : {}), ...(query.type ? { type: query.type } : {}), ...(query.q ? { q: query.q } : {}) });
+  const list = await api('api/permits?' + qs);
+  (soft ? keepScroll : main)(`<div class="topbar"><h1>${role() === 'worker' ? 'Omat työluvat' : 'Työluvat'}</h1>
+      ${isCustomer() || isContractorAdmin() ? `<a class="btn primary" href="#/permits/new">+ ${isCustomer() ? 'Uusi työlupa' : 'Uusi hakemus'}</a>` : ''}</div>
+    <form class="actions panel" id="filt" data-nodirty>
+      <select name="status" style="width:auto">${[['open', 'Avoimet'], ['approved', 'Voimassa'], ['waiting_net', 'Odottaa NET-tilaa'], ['draft', 'Odottaa myöntämistä'], ['completed', 'Kuitattu valmiiksi'], ['cancelled', 'Perutut'], ['', 'Kaikki']].map(([v, l]) => `<option value="${v}" ${sel(v, status)}>${l}</option>`).join('')}</select>
+      <select name="type" style="width:auto"><option value="">Kaikki tyypit</option>${Object.entries(PERMIT_TYPES).map(([k, l]) => `<option value="${k}" ${sel(k, query.type)}>${l}</option>`).join('')}</select>
+      <input name="q" placeholder="Hae otsikko, numero, työnumero" value="${esc(query.q || '')}" style="max-width:280px">
+      <button class="btn">Hae</button>
+    </form>
+    ${permitCards(list) || '<p class="muted">Ei työlupia.</p>'}`);
+  $('#filt').onsubmit = (e) => { e.preventDefault(); const f = formData(e.target); location.hash = '#/permits?' + new URLSearchParams(Object.entries(f).filter(([, v]) => v !== undefined)); };
+  $$('#filt select').forEach((s) => (s.onchange = () => $('#filt').requestSubmit()));
+}
+
+async function viewPermitForm(id, query) {
+  const editing = !!id;
+  let p = editing ? await api(`api/permits/${id}`) : { type: query.type || 'general', checklist: {}, requires_net: 0, workers: [], valid_from: isoIn(0), valid_to: isoIn(8) };
+  const customers = isCustomer() ? [] : await api('api/org/links');
+  const [plants, nets, workersAll] = await Promise.all([
+    api('api/plants'),
+    isCustomer() ? api('api/nets?status=open') : Promise.resolve([]),
+    isCustomer() ? api(`api/workers?from=${encodeURIComponent(p.valid_from || isoIn(0))}&to=${encodeURIComponent(p.valid_to || isoIn(8))}`) : api('api/users'),
+  ]);
+  const contractors = isCustomer() ? await api('api/org/links') : [];
+  const workerIds = new Set((p.workers || []).map((w) => w.id));
+  const workerList = isCustomer() ? workersAll : workersAll.filter((u) => u.active).map((u) => ({ ...u, org_name: ME.org.name, site_permit_ok: true }));
+  if (!isCustomer() && !customers.length) return main(`<h1>Uusi työlupahakemus</h1><div class="alert warn">Yrityksesi ei ole liitetty yhteenkään tilaajaan. Lisää tilaajan liittymiskoodi <a href="#/settings">asetuksissa</a>.</div>`);
+  const custId = p.org_id || customers[0]?.id;
+  main(`<div class="topbar"><h1>${editing ? `Muokkaa ${p.status === 'template' ? 'pohjaa' : 'työlupaa'} ${esc(p.number || p.template_name || '')}` : isCustomer() ? 'Uusi työlupa' : 'Uusi työlupahakemus'}</h1></div>
+  <form id="pf">
+    <div class="panel">
+      ${!isCustomer() ? `<div class="field"><label>Tilaaja</label><select name="customer_id" ${editing ? 'disabled' : ''}>${customers.map((c) => `<option value="${c.id}" ${sel(c.id, custId)}>${esc(c.name)}</option>`).join('')}</select></div>` : ''}
+      <div class="grid cols-3">
+        <div class="field"><label>Lupatyyppi</label><select name="type" id="ptype">${Object.entries(PERMIT_TYPES).map(([k, l]) => `<option value="${k}" ${sel(k, p.type)}>${PERMIT_ICON[k]} ${l}</option>`).join('')}</select></div>
+        <div class="field"><label>Työnumero</label><input name="work_number" value="${esc(p.work_number)}" placeholder="esim. WO-24017"><div class="hint">Tunnit kirjataan tälle työnumerolle</div></div>
+        ${isCustomer() ? `<div class="field"><label>Urakoitsija</label><select name="contractor_id"><option value="">– oma henkilöstö –</option>${contractors.map((c) => `<option value="${c.id}" ${sel(c.id, p.contractor_id)}>${esc(c.name)}</option>`).join('')}</select></div>` : '<div></div>'}
+      </div>
+      <div class="field"><label>Työn otsikko</label><input name="title" required value="${esc(p.title)}"></div>
+      <div class="field"><label>Työn kuvaus ja riskit</label><textarea name="description">${esc(p.description)}</textarea></div>
+      <div class="grid cols-3">
+        <div class="field"><label>Laitos</label><select name="plant_id" id="pplant"><option value="">–</option>${plants.filter((pl) => !custId || pl.org_id === custId || isCustomer()).map((pl) => `<option value="${pl.id}" ${sel(pl.id, p.plant_id)}>${esc(pl.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Laite / positio</label><select name="equipment_id" id="peq"><option value="">–</option></select></div>
+        <div class="field"><label>Työkohde / sijainti</label><input name="location" value="${esc(p.location)}"></div>
+      </div>
+      ${p.status !== 'template' ? `<div class="grid cols-2">
+        <div class="field"><label>Voimassa alkaen</label><input type="datetime-local" name="valid_from" id="vfrom" value="${toLocalInput(p.valid_from)}"></div>
+        <div class="field"><label>Voimassa asti</label><input type="datetime-local" name="valid_to" id="vto" value="${toLocalInput(p.valid_to)}"></div>
+      </div>` : `<div class="field"><label>Pohjan nimi</label><input name="template_name" value="${esc(p.template_name)}"></div>`}
+    </div>
+    <div class="panel">
+      <h3>NET – nollaenergiatila</h3>
+      <label class="check"><input type="checkbox" name="requires_net" id="reqnet" ${p.requires_net ? 'checked' : ''}> NET-tila vaaditaan (työlupaa ei voi myöntää ennen kuin NET on merkitty valmiiksi)</label>
+      ${isCustomer() && p.status !== 'template' ? `<div class="field" id="netsel" style="margin-top:.5rem"><label>NET-kaavake</label><select name="net_id">
+        <option value="">– valitse –</option><option value="new">+ Luo uusi NET-kaavake tälle työlle</option>
+        ${nets.map((n) => `<option value="${n.id}" ${sel(n.id, p.net_id)}>${esc(n.number)} ${esc(n.title)} (${NET_STATUS[n.status][0]})</option>`).join('')}</select></div>` : '<p class="hint">Tilaaja liittää NET-kaavakkeen lupaan.</p>'}
+    </div>
+    <div class="panel"><h3>Tarkistuslista</h3><div class="checks" id="checklist"></div>
+      <div class="field" style="margin-top:.6rem"><label>Lisätiedot / tulityövartija / mittaustulokset</label><input id="clnotes" value="${esc(p.checklist?.notes)}"></div></div>
+    <div class="panel"><h3>Työntekijät</h3>
+      ${ME.org.settings?.requireSitePermit !== false && isCustomer() ? '<p class="hint">Urakoitsijan työntekijällä on oltava voimassa oleva työmaalupa koko luvan ajalle.</p>' : ''}
+      <div class="checks">${workerList.map((w) => `<label class="check"><input type="checkbox" data-multi="1" name="workers" value="${w.id}" ${workerIds.has(w.id) ? 'checked' : ''}>
+        <span>${esc(w.name)} <span class="muted small">${esc(w.org_name || '')}</span> ${w.site_permit_ok ? '' : tag('ei työmaalupaa', 'danger')}</span></label>`).join('') || '<p class="muted">Ei työntekijöitä.</p>'}</div>
+    </div>
+    <div class="actions">
+      <button class="btn primary big">${editing ? 'Tallenna' : isCustomer() ? 'Luo työlupa' : 'Lähetä hakemus'}</button>
+      ${!editing && isCustomer() ? '<button type="button" class="btn big" id="asTpl">Tallenna pohjaksi</button>' : ''}
+      <a class="btn big ghost" href="${editing ? `#/permits/${id}` : '#/permits'}">Peruuta</a>
+    </div>
+  </form>`);
+  const renderChecklist = () => {
+    const t = $('#ptype').value;
+    $('#checklist').innerHTML = Object.entries(CHECKLISTS[t]).map(([k, l]) => `<label class="check"><input type="checkbox" class="cl" value="${k}" ${p.checklist?.[k] ? 'checked' : ''}> ${esc(l)}</label>`).join('');
+  };
+  const loadEq = async () => {
+    const pid = $('#pplant').value;
+    const eqs = pid ? await api(`api/plants/${pid}/equipment`) : [];
+    $('#peq').innerHTML = '<option value="">–</option>' + eqs.map((e) => `<option value="${e.id}" ${sel(e.id, p.equipment_id)}>${esc(e.position)} ${esc(e.name)}</option>`).join('');
+  };
+  const toggleNet = () => { const s = $('#netsel'); if (s) s.style.display = $('#reqnet').checked ? '' : 'none'; };
+  $('#ptype').onchange = renderChecklist; $('#pplant').onchange = loadEq; $('#reqnet').onchange = toggleNet;
+  renderChecklist(); loadEq(); toggleNet();
+  const collect = async () => {
+    const f = formData($('#pf'));
+    f.checklist = Object.fromEntries($$('.cl').map((c) => [c.value, c.checked]));
+    f.checklist.notes = $('#clnotes').value;
+    f.workers = (f.workers || []).map(Number);
+    if (!f.requires_net) f.net_id = '';
+    if (f.net_id === 'new') {
+      const n = await api('api/nets', { method: 'POST', body: { title: f.title || 'NET', plant_id: f.plant_id || null, description: f.description } });
+      f.net_id = n.id;
+      toast(`NET-kaavake ${n.number} luotu. Lisää siihen erotuskohdat.`, 'success');
+    }
+    return f;
+  };
+  $('#pf').onsubmit = async (e) => {
+    e.preventDefault();
+    const r = await act(async () => {
+      const f = await collect();
+      return editing ? api(`api/permits/${id}`, { method: 'PUT', body: f }) : api('api/permits', { method: 'POST', body: f });
+    }, editing ? 'Tallennettu' : 'Työlupa luotu');
+    if (r) { $('#pf').removeAttribute('data-dirty'); location.hash = r.status === 'template' ? '#/templates' : `#/permits/${r.id}`; }
+  };
+  $('#asTpl')?.addEventListener('click', async () => {
+    const name = prompt('Pohjan nimi', $('[name=title]').value);
+    if (!name) return;
+    const r = await act(async () => { const f = await collect(); return api('api/permits', { method: 'POST', body: { ...f, as_template: true, template_name: name, net_id: '' } }); }, 'Pohja tallennettu');
+    if (r) location.hash = '#/templates';
+  });
+}
+
+async function viewPermit(id, _, soft) {
+  const p = await api(`api/permits/${id}`);
+  const editable = ['draft', 'waiting_net', 'template'].includes(p.status) && (isManager() || (isContractorAdmin() && p.contractor_id === ME.org.id));
+  const expired = p.status === 'approved' && new Date(p.valid_to) < new Date();
+  const cl = CHECKLISTS[p.type];
+  (soft ? keepScroll : main)(`<div class="topbar"><h1>${PERMIT_ICON[p.type]} ${esc(p.number || p.template_name || '')} ${esc(p.title)}</h1>${permitStatusTag(p)}</div>
+    ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä työtä ole kuitattu valmiiksi.</b> Kuittaa työ valmiiksi tai jatka voimassaoloa.</div>` : ''}
+    ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkuilmoituksen.</b> Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.</div>` : ''}
+    ${p.blockers.length ? `<div class="alert ${p.status === 'waiting_net' ? 'warn' : 'info'}"><b>${p.status === 'waiting_net' ? 'Työlupa odottaa NET-tilaa.' : 'Ennen myöntämistä:'}</b><ul>${p.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
+    <div class="actions" style="margin-bottom:1rem">
+      ${isManager() && ['draft', 'waiting_net'].includes(p.status) ? `<button class="btn ok big" id="approve" ${p.blockers.length ? 'disabled' : ''}>✔ Myönnä työlupa</button>` : ''}
+      ${p.status === 'approved' ? '<button class="btn primary big" id="complete">✔ Kuittaa työ valmiiksi</button>' : ''}
+      ${isManager() && p.status === 'approved' ? '<button class="btn" id="extend">Jatka voimassaoloa</button>' : ''}
+      ${editable ? `<a class="btn" href="#/permits/${id}/edit">Muokkaa</a>` : ''}
+      ${isManager() && p.status !== 'template' ? '<button class="btn" id="tpl">Tallenna pohjaksi</button>' : ''}
+      <button class="btn" onclick="print()">Tulosta</button>
+      ${(isManager() || (editable && p.status !== 'template')) && !['completed', 'cancelled', 'template'].includes(p.status) ? '<button class="btn danger" id="cancel">Peru lupa</button>' : ''}
+      ${isManager() && p.status === 'template' ? '<button class="btn danger" id="delTpl">Poista pohja</button>' : ''}
+    </div>
+    <div class="grid cols-2">
+      <div class="panel"><h3>Tiedot</h3><dl class="kv">
+        <dt>Lupatyyppi</dt><dd>${esc(PERMIT_TYPES[p.type])}</dd>
+        <dt>Tilaaja</dt><dd>${esc(p.customer_name)}</dd>
+        <dt>Urakoitsija</dt><dd>${esc(p.contractor_name || 'Oma henkilöstö')}</dd>
+        <dt>Työnumero</dt><dd>${esc(p.work_number || '–')}${p.work_number && (isCustomer() || isContractorAdmin()) ? ` <span class="muted small">(${fmtH(p.hours_total)} h kirjattu)</span>` : ''}</dd>
+        <dt>Laitos</dt><dd>${esc(p.plant_name || '–')}</dd>
+        <dt>Laite</dt><dd>${p.equipment ? `<a href="#/equipment/${p.equipment.id}">${esc(p.equipment.position)} ${esc(p.equipment.name)}</a>` : '–'}</dd>
+        <dt>Sijainti</dt><dd>${esc(p.location || '–')}</dd>
+        <dt>Voimassa</dt><dd>${fmt(p.valid_from)} – ${fmt(p.valid_to)}</dd>
+        <dt>Laatija</dt><dd>${esc(p.created_by_name || '–')}</dd>
+        <dt>Myöntäjä</dt><dd>${p.approved_by_name ? `${esc(p.approved_by_name)}, ${fmt(p.approved_at)}` : '–'}</dd>
+        <dt>Kuitattu valmiiksi</dt><dd>${p.completed_by_name ? `${esc(p.completed_by_name)}, ${fmt(p.completed_at)}` : '–'}</dd>
+      </dl>${p.description ? `<h3>Kuvaus</h3><p style="white-space:pre-wrap">${esc(p.description)}</p>` : ''}</div>
+      <div>
+        <div class="panel"><h3>NET-tila</h3>${p.requires_net
+    ? (p.net ? `<div class="net-banner ${p.net.status}">🔒 ${esc(NET_STATUS[p.net.status][0])}</div><a href="#/nets/${p.net.id}">${esc(p.net.number)} ${esc(p.net.title)}</a>` : '<div class="alert warn">NET vaaditaan, mutta kaavaketta ei ole vielä liitetty.</div>')
+    : '<p class="muted">Työ ei vaadi NET-tilaa.</p>'}</div>
+        <div class="panel"><h3>Työntekijät</h3>${p.workers.length ? `<ul>${p.workers.map((w) => `<li>${esc(w.name)} <span class="muted small">${esc(w.org_name)}${w.phone ? ' · ' + esc(w.phone) : ''}</span></li>`).join('')}</ul>` : '<p class="muted">Ei työntekijöitä.</p>'}</div>
+        <div class="panel"><h3>Tarkistuslista</h3>${Object.entries(cl).map(([k, l]) => `<div>${p.checklist[k] ? '✅' : '⬜'} ${esc(l)}</div>`).join('')}${p.checklist.notes ? `<p class="small">${esc(p.checklist.notes)}</p>` : ''}</div>
+      </div>
+    </div>`);
+  const reload = () => viewPermit(id, {}, true);
+  $('#approve')?.addEventListener('click', async () => { if (await act(() => api(`api/permits/${id}/approve`, { method: 'POST' }), 'Työlupa myönnetty')) reload(); });
+  $('#complete')?.addEventListener('click', async () => { if (confirm('Kuitataanko työ valmiiksi? Työalue on siivottu ja työ on päättynyt.') && await act(() => api(`api/permits/${id}/complete`, { method: 'POST' }), 'Työ kuitattu valmiiksi')) reload(); });
+  $('#cancel')?.addEventListener('click', async () => { if (confirm('Perutaanko työlupa?') && await act(() => api(`api/permits/${id}/cancel`, { method: 'POST' }), 'Työlupa peruttu')) reload(); });
+  $('#delTpl')?.addEventListener('click', async () => { if (confirm('Poistetaanko pohja?') && await act(() => api(`api/permits/${id}`, { method: 'DELETE' }), 'Pohja poistettu')) location.hash = '#/templates'; });
+  $('#tpl')?.addEventListener('click', async () => { const name = prompt('Pohjan nimi', p.title); if (name) await act(() => api(`api/permits/${id}/save-template`, { method: 'POST', body: { name } }), 'Pohja tallennettu'); });
+  $('#extend')?.addEventListener('click', async () => {
+    const h = prompt('Jatketaan voimassaoloa tunteina nykyisestä päättymisajasta', '4');
+    if (!h || isNaN(h)) return;
+    const to = new Date(new Date(p.valid_to).getTime() + Number(h) * 3600000).toISOString();
+    if (await act(() => api(`api/permits/${id}/extend`, { method: 'POST', body: { valid_to: to } }), 'Voimassaoloa jatkettu')) reload();
+  });
+}
+
+// ======================= NET =======================
+function netTable(list) {
+  if (!list.length) return '';
+  return `<div class="panel table-wrap"><table><thead><tr><th>Numero</th><th>Otsikko</th><th>Laitos</th><th>Tila</th><th>Varmistettu</th><th>Avoimet luvat</th></tr></thead><tbody>
+    ${list.map((n) => `<tr class="click" data-href="#/nets/${n.id}"><td class="nowrap">${esc(n.number || '')}</td><td>${esc(n.title)}</td><td>${esc(n.plant_name || '–')}</td>
+      <td>${tag(...NET_STATUS[n.status])}</td><td>${n.points_verified}/${n.points_total}</td><td>${n.open_permits}</td></tr>`).join('')}</tbody></table></div>`;
+}
+document.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-href]'); if (tr && !e.target.closest('a,button,input,select')) location.hash = tr.dataset.href; });
+
+async function viewNets(_, query, soft) {
+  const status = query.status ?? 'open';
+  const list = await api('api/nets?status=' + encodeURIComponent(status));
+  (soft ? keepScroll : main)(`<div class="topbar"><h1>NET-tilat</h1>${isManager() ? '<a class="btn primary" href="#/nets/new">+ Uusi NET-kaavake</a>' : ''}</div>
+    <div class="tabs" style="max-width:640px">${[['open', 'Avoimet'], ['ready', 'Valmiit'], ['released', 'Puretut'], ['', 'Kaikki']].map(([v, l]) => `<a href="#/nets?status=${v}" class="${v === status ? 'on' : ''}">${l}</a>`).join('')}</div>
+    ${netTable(list) || '<p class="muted">Ei NET-kaavakkeita.</p>'}`);
+}
+async function viewNetNew() {
+  const [plants, templates] = await Promise.all([api('api/plants'), api('api/nets?status=templates')]);
+  main(`<h1>Uusi NET-kaavake</h1>
+    ${templates.length ? `<div class="panel"><h3>Toistuva työ? Käytä tallennettua pohjaa</h3><div class="actions">${templates.map((t) => `<button class="btn" data-tpl="${t.id}">🗂 ${esc(t.template_name || t.title)}</button>`).join('')}</div></div>` : ''}
+    <form class="panel" id="nf"><div class="field"><label>Otsikko</label><input name="title" required placeholder="esim. Syöttövesipumppu 1 huolto"></div>
+      <div class="field"><label>Laitos</label><select name="plant_id"><option value="">–</option>${plants.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>Kuvaus</label><textarea name="description"></textarea></div>
+      <button class="btn primary">Luo ja lisää erotuskohdat</button></form>`);
+  $('#nf').onsubmit = async (e) => { e.preventDefault(); const n = await act(() => api('api/nets', { method: 'POST', body: formData(e.target) })); if (n) { e.target.removeAttribute('data-dirty'); location.hash = `#/nets/${n.id}`; } };
+  $$('[data-tpl]').forEach((b) => (b.onclick = async () => { const n = await act(() => api('api/nets', { method: 'POST', body: { template_id: b.dataset.tpl } }), 'NET luotu pohjasta'); if (n) location.hash = `#/nets/${n.id}`; }));
+}
+async function viewNet(id, _, soft) {
+  const n = await api(`api/nets/${id}`);
+  const canField = isCustomer();
+  const canEdit = isManager() && ['draft', 'isolating', 'template'].includes(n.status);
+  const releasing = ['ready', 'release_requested', 'releasing'].includes(n.status);
+  const total = n.points.length, verified = n.points.filter((p) => p.status === 'verified').length;
+  const isolatedOrMore = n.points.filter((p) => p.status !== 'pending').length;
+  const eqs = canEdit && n.plant_id ? await api(`api/plants/${n.plant_id}/equipment`) : [];
+  const plantFiles = canField && n.plant_id ? await api(`api/files?plant_id=${n.plant_id}`) : [];
+  const pointActions = (pt) => {
+    if (!canField || n.status === 'template') return '';
+    if (['draft', 'isolating'].includes(n.status)) {
+      if (pt.status === 'pending') return `<input class="lockno" data-pid="${pt.id}" placeholder="Lukon nro" value="${esc(pt.lock_no)}" style="width:110px"><button class="btn big primary" data-act="isolate" data-pid="${pt.id}">🔒 Lukitse</button>`;
+      if (pt.status === 'isolated') return `<button class="btn big ok" data-act="verify" data-pid="${pt.id}">✔ Varmista 0-energia</button><button class="btn small ghost" data-act="undo" data-pid="${pt.id}">Peru</button>`;
+      if (pt.status === 'verified') return `<button class="btn small ghost" data-act="undo" data-pid="${pt.id}">Peru</button>`;
+    }
+    if (releasing && pt.status !== 'removed') return `<button class="btn big" data-act="remove" data-pid="${pt.id}" ${n.release_blockers.length ? 'disabled title="Työt on kuitattava valmiiksi ensin"' : ''}>🔓 Poista lukitus</button>`;
+    return '';
+  };
+  (soft ? keepScroll : main)(`<div class="topbar"><h1>🔒 ${esc(n.number || n.template_name || '')} ${esc(n.title)}</h1></div>
+    <div class="net-banner ${n.status}">${esc(NET_STATUS[n.status][0])}
+      <div style="flex:1"><div class="progress"><div style="width:${total ? Math.round(((n.status === 'released' || n.status === 'releasing' ? n.points.filter((p) => p.status === 'removed').length : verified) / total) * 100) : 0}%"></div></div></div>
+      <span class="small">${n.status === 'releasing' || n.status === 'released' ? `${n.points.filter((p) => p.status === 'removed').length}/${total} poistettu` : `${verified}/${total} varmistettu`}</span></div>
+    ${n.status === 'release_requested' ? `<div class="alert danger"><b>Purkuilmoitus:</b> ${esc(n.release_reason)}<br><span class="small">${esc(n.release_requested_by_name)}, ${fmt(n.release_requested_at)}</span></div>` : ''}
+    ${releasing && n.release_blockers.length ? `<div class="alert warn"><b>NET-tilaa ei voi purkaa ennen kuin työt on kuitattu valmiiksi:</b><ul>${n.release_blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
+    <div class="actions" style="margin-bottom:1rem">
+      ${canField && ['draft', 'isolating'].includes(n.status) ? `<button class="btn ok big" id="ready" ${total && verified === total ? '' : 'disabled'}>✔ Merkitse NET-tila valmiiksi</button>` : ''}
+      ${isManager() && n.status === 'ready' ? '<button class="btn danger big" id="relreq">📣 Lähetä purkuilmoitus</button>' : ''}
+      ${isManager() && n.status === 'release_requested' ? '<button class="btn" id="relcancel">Peru purkuilmoitus</button>' : ''}
+      ${isManager() && n.status !== 'template' ? '<button class="btn" id="tpl">Tallenna pohjaksi</button>' : ''}
+      <button class="btn" onclick="print()">Tulosta</button>
+      ${isManager() && ['draft', 'template'].includes(n.status) ? '<button class="btn danger" id="del">Poista</button>' : ''}
+    </div>
+    <div class="grid cols-2" style="grid-template-columns: 2fr 1fr">
+      <div>
+        <h2>Erotuskohdat – mitä lukitaan</h2>
+        <div class="points">${n.points.map((pt, i) => `<div class="point st-${pt.status}">
+          <div class="no">${i + 1}</div>
+          <div><div class="what">${esc(pt.point)}</div>
+            <div class="meta">${pt.eq_position ? `${esc(pt.eq_position)} ${esc(pt.eq_name)} · ` : ''}${esc(pt.energy_type)} · ${esc(pt.method)}${pt.lock_no ? ` · lukko <b>${esc(pt.lock_no)}</b>` : ''}</div>
+            <div class="meta">${tag(...POINT_STATUS[pt.status])}
+              ${pt.isolated_at ? ` 🔒 ${esc(pt.isolated_by_name)} ${fmt(pt.isolated_at)}` : ''}${pt.verified_at ? ` · ✔ ${esc(pt.verified_by_name)} ${fmt(pt.verified_at)}` : ''}${pt.removed_at ? ` · 🔓 ${esc(pt.removed_by_name)} ${fmt(pt.removed_at)}` : ''}</div>
+            ${pt.note ? `<div class="meta">📝 ${esc(pt.note)}</div>` : ''}</div>
+          <div class="acts">${pointActions(pt)}${canEdit && (pt.status === 'pending' || n.status === 'template') ? `<button class="btn small danger" data-del="${pt.id}" title="Poista kohta">✕</button>` : ''}</div>
+        </div>`).join('') || '<p class="muted">Ei erotuskohtia. Lisää kohdat alla.</p>'}</div>
+        ${canEdit ? `<form class="panel" id="ptf" style="margin-top:1rem"><h3>Lisää erotuskohta</h3>
+          <div class="grid cols-2">
+            <div class="field"><label>Laite / positio</label><select name="equipment_id" id="pteq"><option value="">–</option>${eqs.map((e) => `<option value="${e.id}" data-energy="${esc(e.energy_sources)}">${esc(e.position)} ${esc(e.name)}</option>`).join('')}</select><div class="hint" id="eqhint"></div></div>
+            <div class="field"><label>Erotuskohta</label><input name="point" required placeholder="esim. Moottorilähtö M1, kytkin Q1"></div>
+            <div class="field"><label>Energiamuoto</label><select name="energy_type">${ENERGY.map((x) => `<option>${x}</option>`).join('')}</select></div>
+            <div class="field"><label>Erotustapa</label><select name="method">${METHODS.map((x) => `<option>${x}</option>`).join('')}</select></div>
+            <div class="field"><label>Lukon numero (valinnainen)</label><input name="lock_no"></div>
+            <div class="field"><label>Huomio</label><input name="note"></div>
+          </div><button class="btn primary">+ Lisää kohta</button></form>` : ''}
+      </div>
+      <div>
+        <div class="panel"><h3>Tiedot</h3><dl class="kv">
+          <dt>Laitos</dt><dd>${esc(n.plant_name || '–')}</dd><dt>Laatija</dt><dd>${esc(n.created_by_name || '–')}</dd>
+          <dt>Valmis</dt><dd>${n.ready_at ? `${esc(n.ready_by_name)}, ${fmt(n.ready_at)}` : '–'}</dd>
+          <dt>Purettu</dt><dd>${n.released_at ? `${esc(n.released_by_name)}, ${fmt(n.released_at)}` : '–'}</dd></dl>
+          ${n.description ? `<p style="white-space:pre-wrap">${esc(n.description)}</p>` : ''}</div>
+        <div class="panel"><h3>Liitetyt työluvat</h3>${n.permits.length ? n.permits.map((p) => `<div><a href="#/permits/${p.id}">${PERMIT_ICON[p.type]} ${esc(p.number)} ${esc(p.title)}</a> ${tag(...PERMIT_STATUS[p.status])}</div>`).join('') : '<p class="muted">Ei liitettyjä työlupia.</p>'}</div>
+        <div class="panel"><h3>PI-kaaviot ja liitteet</h3>
+          <div class="gallery">${n.files.map((f) => fileTile(f, canField ? `<button class="btn small ghost" data-unfile="${f.id}">Irrota</button>` : '')).join('') || '<p class="muted">Ei liitteitä.</p>'}</div>
+          ${canField && n.status !== 'released' ? `<div style="margin-top:.8rem">
+            ${plantFiles.length ? `<div class="field"><label>Liitä laitoksen tiedosto</label><select id="attachSel"><option value="">– valitse –</option>${plantFiles.filter((f) => !n.files.some((x) => x.id === f.id)).map((f) => `<option value="${f.id}">${esc(f.folder)} / ${esc(f.original_name)}</option>`).join('')}</select></div>` : ''}
+            <label class="btn small">⬆ Lataa uusi PI-kaavio<input type="file" id="upPi" accept="image/*,application/pdf,.dwg,.dxf" hidden multiple></label></div>` : ''}
+        </div>
+      </div>
+    </div>`);
+  const reload = () => viewNet(id, {}, true);
+  const pointAct = async (pid, action) => {
+    const body = {};
+    if (action === 'isolate') { const ln = $(`.lockno[data-pid="${pid}"]`)?.value; if (ln) body.lock_no = ln; }
+    if (action === 'remove' && !confirm('Poistetaanko lukitus? Varmista, että kaikki ovat poistuneet työkohteesta.')) return;
+    if (await act(() => api(`api/nets/${id}/points/${pid}/${action}`, { method: 'POST', body }))) reload();
+  };
+  $$('[data-act]').forEach((b) => (b.onclick = () => pointAct(b.dataset.pid, b.dataset.act)));
+  $$('[data-del]').forEach((b) => (b.onclick = async () => { if (await act(() => api(`api/nets/${id}/points/${b.dataset.del}`, { method: 'DELETE' }))) reload(); }));
+  $$('[data-unfile]').forEach((b) => (b.onclick = async (e) => { e.preventDefault(); if (await act(() => api(`api/nets/${id}/files/${b.dataset.unfile}`, { method: 'DELETE' }))) reload(); }));
+  $('#pteq')?.addEventListener('change', (e) => { $('#eqhint').textContent = e.target.selectedOptions[0]?.dataset.energy ? 'Energialähteet: ' + e.target.selectedOptions[0].dataset.energy : ''; });
+  $('#ptf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api(`api/nets/${id}/points`, { method: 'POST', body: formData(e.target) }), 'Kohta lisätty')) reload(); });
+  $('#ready')?.addEventListener('click', async () => { if (confirm('Merkitäänkö NET-tila valmiiksi? Kaikki kohdat on lukittu ja nollaenergia varmistettu.') && await act(() => api(`api/nets/${id}/ready`, { method: 'POST' }), 'NET-tila valmis')) reload(); });
+  $('#relreq')?.addEventListener('click', async () => { const reason = prompt('Purkuilmoituksen syy (lähetetään push-ilmoituksena työntekijöille)'); if (reason && await act(() => api(`api/nets/${id}/release-request`, { method: 'POST', body: { reason } }), 'Purkuilmoitus lähetetty')) reload(); });
+  $('#relcancel')?.addEventListener('click', async () => { if (await act(() => api(`api/nets/${id}/release-cancel`, { method: 'POST' }))) reload(); });
+  $('#tpl')?.addEventListener('click', async () => { const name = prompt('Pohjan nimi', n.title); if (name) await act(() => api(`api/nets/${id}/save-template`, { method: 'POST', body: { name } }), 'Pohja tallennettu'); });
+  $('#del')?.addEventListener('click', async () => { if (confirm('Poistetaanko?') && await act(() => api(`api/nets/${id}`, { method: 'DELETE' }), 'Poistettu')) location.hash = n.status === 'template' ? '#/templates' : '#/nets'; });
+  $('#attachSel')?.addEventListener('change', async (e) => { if (e.target.value && await act(() => api(`api/nets/${id}/files`, { method: 'POST', body: { file_id: e.target.value } }), 'Liitetty')) reload(); });
+  $('#upPi')?.addEventListener('change', async (e) => {
+    const fd = new FormData(); [...e.target.files].forEach((f) => fd.append('files', f));
+    fd.append('folder', 'PI-kaaviot'); if (n.plant_id) fd.append('plant_id', n.plant_id);
+    const up = await act(() => api('api/files', { method: 'POST', form: fd }));
+    if (up) { for (const f of up) await api(`api/nets/${id}/files`, { method: 'POST', body: { file_id: f.id } }); toast('PI-kaavio liitetty', 'success'); reload(); }
+  });
+}
+function fileTile(f, extra = '') {
+  const img = f.mime?.startsWith('image/');
+  return `<a href="api/files/${f.id}/raw" target="_blank" rel="noopener">${img ? `<img src="api/files/${f.id}/raw" loading="lazy" alt="">` : `<div class="doc">${f.mime === 'application/pdf' ? '📄' : '📐'}</div>`}
+    <div class="fname" title="${esc(f.original_name)}">${esc(f.original_name)}</div>${extra ? `<div style="padding:0 .3rem .3rem">${extra}</div>` : ''}</a>`;
+}
+
+// ======================= Pohjat =======================
+async function viewTemplates() {
+  const [pt, nt] = await Promise.all([api('api/permits?status=templates'), api('api/nets?status=templates')]);
+  main(`<h1>Tallennetut pohjat</h1><p class="muted">Toistuvissa töissä käytä tallennettua kaavaketta. Pohjan voi tallentaa minkä tahansa työluvan tai NET-kaavakkeen sivulta.</p>
+    <div class="grid cols-2">
+      <div class="panel"><h3>Työlupapohjat</h3>${pt.map((t) => `<div class="actions" style="justify-content:space-between;border-bottom:1px solid var(--border);padding:.5rem 0">
+        <span>${PERMIT_ICON[t.type]} <a href="#/permits/${t.id}">${esc(t.template_name || t.title)}</a> ${t.requires_net ? tag('NET', 'violet') : ''}</span>
+        <button class="btn small primary" data-usep="${t.id}">Käytä</button></div>`).join('') || '<p class="muted">Ei pohjia.</p>'}</div>
+      <div class="panel"><h3>NET-pohjat</h3>${nt.map((t) => `<div class="actions" style="justify-content:space-between;border-bottom:1px solid var(--border);padding:.5rem 0">
+        <span>🔒 <a href="#/nets/${t.id}">${esc(t.template_name || t.title)}</a> <span class="muted small">${t.points_total} kohtaa</span></span>
+        <button class="btn small primary" data-usen="${t.id}">Käytä</button></div>`).join('') || '<p class="muted">Ei pohjia.</p>'}</div>
+    </div>`);
+  $$('[data-usep]').forEach((b) => (b.onclick = async () => { const p = await act(() => api('api/permits', { method: 'POST', body: { template_id: b.dataset.usep } }), 'Työlupa luotu pohjasta'); if (p) location.hash = `#/permits/${p.id}/edit`; }));
+  $$('[data-usen]').forEach((b) => (b.onclick = async () => { const n = await act(() => api('api/nets', { method: 'POST', body: { template_id: b.dataset.usen } }), 'NET luotu pohjasta'); if (n) location.hash = `#/nets/${n.id}`; }));
+}
+
+// ======================= Laitokset ja konekanta =======================
+async function viewPlants() {
+  const plants = await api('api/plants');
+  main(`<h1>Laitokset ja konekanta</h1>
+    <div class="grid cols-3">${plants.map((p) => `<a class="stat" href="#/plants/${p.id}"><div style="font-weight:700;font-size:1.1rem">🏭 ${esc(p.name)}</div><div class="l">${esc(p.location || '')}</div><div class="l">${p.equipment_count} laitepositiota</div></a>`).join('') || '<p class="muted">Ei laitoksia.</p>'}</div>
+    ${isAdmin() ? `<form class="panel" id="plf" style="margin-top:1rem;max-width:620px"><h3>Lisää laitos</h3>
+      <div class="field"><label>Nimi</label><input name="name" required></div><div class="field"><label>Sijainti</label><input name="location"></div>
+      <div class="field"><label>Kuvaus</label><input name="description"></div><button class="btn primary">Lisää</button></form>` : ''}`);
+  $('#plf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/plants', { method: 'POST', body: formData(e.target) }), 'Laitos lisätty')) viewPlants(); });
+}
+async function viewPlant(id) {
+  const [plants, eqs, files] = await Promise.all([api('api/plants'), api(`api/plants/${id}/equipment`), api(`api/files?plant_id=${id}`)]);
+  const p = plants.find((x) => x.id === id);
+  if (!p) return main('<h1>Laitosta ei löytynyt</h1>');
+  const q = sessionStorage.getItem('eqq') || '';
+  main(`<div class="topbar"><h1>🏭 ${esc(p.name)}</h1>${isAdmin() ? '<button class="btn" id="editPlant">Muokkaa</button>' : ''}</div>
+    <p class="muted">${esc(p.location || '')} ${esc(p.description || '')}</p>
+    <h2>Konekanta (${eqs.length})</h2>
+    <div class="panel table-wrap"><input id="eqfilter" placeholder="Suodata positio tai nimi" style="max-width:320px;margin-bottom:.6rem" value="${esc(q)}">
+      <table><thead><tr><th>Positio</th><th>Nimi</th><th>Tyyppi</th><th>Energialähteet</th><th>Kuvia</th></tr></thead><tbody id="eqrows">
+      ${eqs.map((e) => `<tr class="click" data-href="#/equipment/${e.id}" data-s="${esc((e.position + ' ' + e.name).toLowerCase())}"><td class="mono nowrap">${esc(e.position)}</td><td>${esc(e.name)}</td><td>${esc(e.type || '')}</td><td class="small">${esc(e.energy_sources || '')}</td><td>${e.file_count || ''}</td></tr>`).join('')}
+      </tbody></table></div>
+    ${isManager() ? `<form class="panel" id="eqf"><h3>Lisää laitepositio</h3><div class="grid cols-3">
+      <div class="field"><label>Positio</label><input name="position" required placeholder="310-P-101"></div>
+      <div class="field"><label>Nimi</label><input name="name" required></div>
+      <div class="field"><label>Tyyppi</label><input name="type"></div>
+      <div class="field"><label>Yläpositio</label><select name="parent_id"><option value="">–</option>${eqs.map((e) => `<option value="${e.id}">${esc(e.position)} ${esc(e.name)}</option>`).join('')}</select></div>
+      <div class="field" style="grid-column: span 2"><label>Energialähteet</label><input name="energy_sources" placeholder="Sähkö 400 V, paine 10 bar, …"></div></div>
+      <button class="btn primary">Lisää</button></form>` : ''}
+    <h2>PI-kaaviot ja dokumentit</h2>
+    <div class="panel">${filesByFolder(files)}
+      ${isCustomer() ? `<form id="upf" class="actions" style="margin-top:1rem"><input name="folder" list="folders" value="PI-kaaviot" style="max-width:220px"><datalist id="folders"><option>PI-kaaviot</option><option>Sähkökaaviot</option><option>Ohjeet</option></datalist>
+        <input type="file" name="files" multiple accept="image/*,application/pdf,.dwg,.dxf" style="max-width:320px"><button class="btn primary">⬆ Lataa</button></form>` : ''}</div>`);
+  $('#eqfilter').oninput = (e) => { sessionStorage.setItem('eqq', e.target.value); const v = e.target.value.toLowerCase(); $$('#eqrows tr').forEach((r) => (r.style.display = r.dataset.s.includes(v) ? '' : 'none')); };
+  $('#eqfilter').dispatchEvent(new Event('input'));
+  $('#eqf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/equipment', { method: 'POST', body: { ...formData(e.target), plant_id: id } }), 'Laite lisätty')) viewPlant(id); });
+  $('#upf')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target); fd.append('plant_id', id);
+    if (await act(() => api('api/files', { method: 'POST', form: fd }), 'Tiedostot ladattu')) viewPlant(id);
+  });
+  $('#editPlant')?.addEventListener('click', async () => {
+    const name = prompt('Laitoksen nimi', p.name); if (!name) return;
+    const location_ = prompt('Sijainti', p.location || '') ?? p.location;
+    if (await act(() => api(`api/plants/${id}`, { method: 'PUT', body: { name, location: location_ } }), 'Tallennettu')) viewPlant(id);
+  });
+  bindFileDeletes(() => viewPlant(id));
+}
+function filesByFolder(files) {
+  if (!files.length) return '<p class="muted">Ei tiedostoja.</p>';
+  const groups = {};
+  files.forEach((f) => (groups[f.folder] ||= []).push(f));
+  return Object.entries(groups).map(([folder, fs]) => `<h3>📁 ${esc(folder)}</h3><div class="gallery">${fs.map((f) => fileTile(f, isManager() ? `<button class="btn small ghost" data-delfile="${f.id}">Poista</button>` : '')).join('')}</div>`).join('');
+}
+function bindFileDeletes(after) {
+  $$('[data-delfile]').forEach((b) => (b.onclick = async (e) => { e.preventDefault(); if (confirm('Poistetaanko tiedosto?') && await act(() => api(`api/files/${b.dataset.delfile}`, { method: 'DELETE' }), 'Poistettu')) after(); }));
+}
+async function viewEquipment(id) {
+  const e = await api(`api/equipment/${id}`);
+  main(`<div class="topbar"><h1><span class="mono">${esc(e.position)}</span> ${esc(e.name)}</h1><a class="btn" href="#/plants/${e.plant_id}">← ${esc(e.plant_name)}</a></div>
+    <div class="grid cols-2">
+      <form class="panel" id="ef"><h3>Laitetiedot</h3>
+        <div class="field"><label>Positio</label><input name="position" value="${esc(e.position)}" ${isManager() ? '' : 'disabled'}></div>
+        <div class="field"><label>Nimi</label><input name="name" value="${esc(e.name)}" ${isManager() ? '' : 'disabled'}></div>
+        <div class="field"><label>Tyyppi</label><input name="type" value="${esc(e.type)}" ${isManager() ? '' : 'disabled'}></div>
+        <div class="field"><label>Energialähteet</label><textarea name="energy_sources" ${isManager() ? '' : 'disabled'}>${esc(e.energy_sources)}</textarea></div>
+        <div class="field"><label>Huomiot</label><textarea name="notes" ${isManager() ? '' : 'disabled'}>${esc(e.notes)}</textarea></div>
+        ${isManager() ? '<div class="actions"><button class="btn primary">Tallenna</button>' + (isAdmin() ? '<button type="button" class="btn danger" id="delEq">Poista laite</button>' : '') + '</div>' : ''}</form>
+      <div class="panel"><h3>Kuvat ja dokumentit</h3><div class="gallery">${e.files.map((f) => fileTile(f, isManager() ? `<button class="btn small ghost" data-delfile="${f.id}">Poista</button>` : '')).join('') || '<p class="muted">Ei kuvia.</p>'}</div>
+        ${isCustomer() ? `<label class="btn primary" style="margin-top:1rem">📷 Lisää kuvia<input type="file" id="equp" accept="image/*,application/pdf" multiple hidden></label>` : ''}</div>
+    </div>`);
+  $('#ef').onsubmit = async (ev) => { ev.preventDefault(); if (await act(() => api(`api/equipment/${id}`, { method: 'PUT', body: formData(ev.target) }), 'Tallennettu')) viewEquipment(id); };
+  $('#delEq')?.addEventListener('click', async () => { if (confirm('Poistetaanko laite ja sen kuvat?') && await act(() => api(`api/equipment/${id}`, { method: 'DELETE' }), 'Poistettu')) location.hash = `#/plants/${e.plant_id}`; });
+  $('#equp')?.addEventListener('change', async (ev) => {
+    const fd = new FormData(); [...ev.target.files].forEach((f) => fd.append('files', f)); fd.append('equipment_id', id); fd.append('folder', 'Laitekuvat');
+    if (await act(() => api('api/files', { method: 'POST', form: fd }), 'Kuvat ladattu')) viewEquipment(id);
+  });
+  bindFileDeletes(() => viewEquipment(id));
+}
+async function viewFiles() {
+  const [plants, files] = await Promise.all([api('api/plants'), api('api/files')]);
+  const byPlant = {};
+  files.filter((f) => !f.equipment_id).forEach((f) => (byPlant[f.plant_id || 0] ||= []).push(f));
+  main(`<h1>Tiedostot ja PI-kaaviot</h1>
+    <form class="panel actions" id="upf"><select name="plant_id" style="width:auto"><option value="">Yleiset (ei laitosta)</option>${plants.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
+      <input name="folder" list="folders" value="PI-kaaviot" style="max-width:200px"><datalist id="folders"><option>PI-kaaviot</option><option>Sähkökaaviot</option><option>Ohjeet</option></datalist>
+      <input type="file" name="files" multiple accept="image/*,application/pdf,.dwg,.dxf" style="max-width:300px"><button class="btn primary">⬆ Lataa</button></form>
+    ${[...plants.map((p) => [p.id, p.name]), [0, 'Yleiset']].filter(([pid]) => byPlant[pid]).map(([pid, name]) => `<div class="panel"><h2 style="margin-top:0">🏭 ${esc(name)}</h2>${filesByFolder(byPlant[pid])}</div>`).join('') || '<p class="muted">Ei tiedostoja.</p>'}
+    <p class="muted small">Laitekohtaiset kuvat löytyvät kunkin laitepositiota sivulta.</p>`);
+  $('#upf').onsubmit = async (e) => { e.preventDefault(); if (await act(() => api('api/files', { method: 'POST', form: new FormData(e.target) }), 'Ladattu')) viewFiles(); };
+  bindFileDeletes(viewFiles);
+}
+
+// ======================= Työmaaluvat =======================
+async function viewSitePermits(_, __, soft) {
+  const list = await api('api/site-permits');
+  const now = new Date().toISOString();
+  let form = '';
+  if (isContractorAdmin()) {
+    const [customers, users] = await Promise.all([api('api/org/links'), api('api/users')]);
+    form = customers.length ? `<form class="panel" id="spf"><h3>Hae työmaalupaa</h3><div class="grid cols-3">
+      <div class="field"><label>Tilaaja</label><select name="customer_id">${customers.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>Alkaen</label><input type="datetime-local" name="valid_from" value="${toLocalInput(isoIn(0))}" required></div>
+      <div class="field"><label>Asti</label><input type="datetime-local" name="valid_to" value="${toLocalInput(isoIn(24 * 30))}" required></div>
+      <div class="field"><label>Perehdytyspäivä</label><input type="date" name="induction_date"></div>
+      <div class="field" style="grid-column: span 2"><label>Kortit ja pätevyydet</label><input name="card_info" placeholder="Työturvallisuuskortti, tulityökortti, …"></div></div>
+      <label>Työntekijät</label><div class="checks">${users.filter((u) => u.active).map((u) => `<label class="check"><input type="checkbox" data-multi="1" name="worker_ids" value="${u.id}"> ${esc(u.name)}</label>`).join('')}</div>
+      <div class="field" style="margin-top:.6rem"><label>Lisätiedot</label><input name="notes"></div>
+      <button class="btn primary">Lähetä hakemus</button></form>` : '<div class="alert warn">Liitä yrityksesi tilaajaan <a href="#/settings">asetuksissa</a> ennen hakemista.</div>';
+  }
+  (soft ? keepScroll : main)(`<h1>Työmaaluvat</h1>
+    ${isCustomer() ? `<p class="muted">Asetus: ${ME.org.settings.requireSitePermit ? 'työlupaa ei voi myöntää urakoitsijan henkilölle ilman voimassa olevaa työmaalupaa.' : 'työmaalupaa ei vaadita työluvan myöntämiseen.'}</p>` : ''}
+    ${form}
+    <div class="panel table-wrap"><table><thead><tr><th>Henkilö</th>${isCustomer() ? '<th>Urakoitsija</th>' : '<th>Tilaaja</th>'}<th>Voimassa</th><th>Perehdytys</th><th>Kortit</th><th>Tila</th><th></th></tr></thead><tbody>
+    ${list.map((s) => {
+    const valid = s.status === 'approved' && s.valid_from <= now && s.valid_to >= now;
+    const st = s.status === 'approved' && s.valid_to < now ? ['Vanhentunut', 'muted'] : SITE_STATUS[s.status];
+    return `<tr><td>${esc(s.worker_name)}</td><td>${esc(isCustomer() ? s.contractor_name : s.customer_name)}</td><td class="nowrap">${fmtDate(s.valid_from)} – ${fmtDate(s.valid_to)}</td>
+      <td>${s.induction_date ? fmtDate(s.induction_date) : '–'}</td><td class="small">${esc(s.card_info || '')}${s.notes ? `<br><span class="muted">${esc(s.notes)}</span>` : ''}</td>
+      <td>${tag(...st)} ${valid ? '✅' : ''}</td>
+      <td class="nowrap">${isManager() && s.status === 'pending' ? `<button class="btn small ok" data-sp="${s.id}" data-a="approve">Hyväksy</button> <button class="btn small danger" data-sp="${s.id}" data-a="reject">Hylkää</button>` : ''}
+        ${isManager() && s.status === 'approved' ? `<button class="btn small danger" data-sp="${s.id}" data-a="revoke">Peru</button>` : ''}</td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="muted">Ei työmaalupia.</td></tr>'}</tbody></table></div>`);
+  $('#spf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/site-permits', { method: 'POST', body: formData(e.target) }), 'Hakemus lähetetty')) { e.target.removeAttribute('data-dirty'); viewSitePermits(); } });
+  $$('[data-sp]').forEach((b) => (b.onclick = async () => {
+    const notes = b.dataset.a === 'approve' ? undefined : prompt('Perustelu (valinnainen)') ?? undefined;
+    if (await act(() => api(`api/site-permits/${b.dataset.sp}/${b.dataset.a}`, { method: 'POST', body: { notes } }))) viewSitePermits(null, null, true);
+  }));
+}
+
+// ======================= Työtunnit =======================
+async function viewHours(_, query, soft) {
+  const qs = new URLSearchParams({ ...(query.work_number ? { work_number: query.work_number } : {}), ...(query.warnings ? { warnings: 1 } : {}) });
+  const list = await api('api/hours?' + qs);
+  let top = '';
+  if (isCustomer()) {
+    const sum = await api('api/hours/summary');
+    top = `<h2>Työnumeroille kertyneet tunnit</h2><div class="panel table-wrap"><table><thead><tr><th>Työnumero</th><th>Työ</th><th>Toimittajat</th><th class="right">Kuitattu h</th><th class="right">Kuittaamatta h</th><th>Varoitukset</th></tr></thead><tbody>
+      ${sum.map((s) => `<tr class="click" data-href="#/hours?work_number=${encodeURIComponent(s.work_number)}"><td class="mono">${esc(s.work_number)}</td><td>${esc(s.title || '')}</td><td class="small">${esc(s.contractors || '')}</td>
+        <td class="right">${fmtH(s.approved_hours)}</td><td class="right">${fmtH(s.pending_hours)}</td><td>${s.warnings ? tag(`⚠ ${s.warnings}`, 'danger') : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Ei tunteja.</td></tr>'}</tbody></table></div>`;
+  } else {
+    const customers = await api('api/org/links');
+    const users = isContractorAdmin() ? (await api('api/users')).filter((u) => u.active) : [];
+    const myPermits = await api('api/permits?status=approved');
+    top = customers.length ? `<form class="panel" id="hf"><h3>Kirjaa työtunnit</h3><div class="grid cols-3">
+      <div class="field"><label>Tilaaja</label><select name="customer_id">${customers.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+      ${isContractorAdmin() ? `<div class="field"><label>Työntekijä</label><select name="worker_id">${users.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></div>` : ''}
+      <div class="field"><label>Työnumero</label><input name="work_number" list="wnums" required><datalist id="wnums">${[...new Set(myPermits.map((p) => p.work_number).filter(Boolean))].map((w) => `<option>${esc(w)}</option>`).join('')}</datalist></div>
+      <div class="field"><label>Alku</label><input type="datetime-local" name="start_at" required value="${toLocalInput(new Date(new Date().setHours(7, 0, 0, 0)).toISOString())}"></div>
+      <div class="field"><label>Loppu</label><input type="datetime-local" name="end_at" required value="${toLocalInput(new Date(new Date().setHours(15, 30, 0, 0)).toISOString())}"></div>
+      <div class="field"><label>Kuvaus</label><input name="description"></div></div>
+      <button class="btn primary">Kirjaa tunnit</button> <span class="hint">Järjestelmä varoittaa, jos tunneille ei ole voimassa olevaa työlupaa.</span></form>` : '<div class="alert warn">Yritystä ei ole liitetty tilaajaan.</div>';
+  }
+  (soft ? keepScroll : main)(`<div class="topbar"><h1>${role() === 'worker' ? 'Omat tunnit' : 'Työtunnit'}</h1>
+      ${query.work_number ? `<span>${tag('Työnumero ' + query.work_number, 'info')} <a href="#/hours">näytä kaikki</a></span>` : ''}
+      <a class="btn small" href="#/hours?${query.warnings ? '' : 'warnings=1'}">${query.warnings ? 'Näytä kaikki' : '⚠ Vain varoitukset'}</a></div>
+    ${top}
+    <h2>Kirjaukset</h2>
+    <div class="panel table-wrap"><table><thead><tr><th>Pvm</th><th>Henkilö</th><th>${isCustomer() ? 'Toimittaja' : 'Tilaaja'}</th><th>Työnumero</th><th class="right">h</th><th>Kuvaus</th><th>Tila</th><th></th></tr></thead><tbody>
+    ${list.map((h) => `<tr class="${h.warning && h.status !== 'rejected' ? 'warnrow' : ''}"><td class="nowrap">${fmt(h.start_at)}<br><span class="muted small">– ${new Date(h.end_at).toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' })}</span></td>
+      <td>${esc(h.worker_name)}</td><td>${esc(isCustomer() ? h.contractor_name : h.customer_name)}</td><td class="mono">${esc(h.work_number)}</td><td class="right">${fmtH(h.hours)}</td>
+      <td class="small">${esc(h.description || '')}${h.warning ? `<div style="color:var(--danger)">⚠ ${esc(h.warning)}</div>` : ''}</td><td>${tag(...HOUR_STATUS[h.status])}</td>
+      <td class="nowrap">${isManager() && h.status === 'submitted' ? `<button class="btn small ok" data-h="${h.id}" data-a="approve">Kuittaa</button> <button class="btn small danger" data-h="${h.id}" data-a="reject">Hylkää</button>` : ''}
+        ${!isCustomer() && h.status === 'submitted' ? `<button class="btn small ghost" data-hdel="${h.id}">Poista</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">Ei kirjauksia.</td></tr>'}
+    </tbody></table></div>`);
+  $('#hf')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await act(() => api('api/hours', { method: 'POST', body: formData(e.target) }));
+    if (r) { toast(r.warning ? `Kirjattu ${fmtH(r.hours)} h – VAROITUS: ${r.warning}` : `Kirjattu ${fmtH(r.hours)} h`, r.warning ? 'warning' : 'success'); e.target.removeAttribute('data-dirty'); viewHours(null, query, true); }
+  });
+  $$('[data-h]').forEach((b) => (b.onclick = async () => { if (await act(() => api(`api/hours/${b.dataset.h}/${b.dataset.a}`, { method: 'POST' }))) viewHours(null, query, true); }));
+  $$('[data-hdel]').forEach((b) => (b.onclick = async () => { if (confirm('Poistetaanko kirjaus?') && await act(() => api(`api/hours/${b.dataset.hdel}`, { method: 'DELETE' }))) viewHours(null, query, true); }));
+}
+
+// ======================= Käyttäjät =======================
+async function viewUsers() {
+  const users = await api('api/users');
+  const roles = isAdmin() ? ['admin', 'supervisor', 'operator'] : ['worker', 'contractor_admin'];
+  main(`<h1>${isAdmin() ? 'Käyttäjät' : 'Henkilöstö'}</h1>
+    ${isContractorAdmin() ? `<div class="alert info">Lisää työntekijä henkilöstöön. Työntekijä luo itse tunnuksensa kirjautumissivun <b>Työntekijä</b>-välilehdellä samalla sähköpostilla ja yrityskoodilla <b class="mono">${esc(ME.org.join_code)}</b>.</div>` : ''}
+    <div class="panel table-wrap"><table><thead><tr><th>Nimi</th><th>Sähköposti</th><th>Puhelin</th><th>Rooli</th><th>Tila</th><th></th></tr></thead><tbody>
+      ${users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.phone || '')}</td>
+        <td><select data-role="${u.id}" ${u.id === ME.user.id ? 'disabled' : ''}>${roles.map((r) => `<option value="${r}" ${sel(r, u.role)}>${ROLES[r]}</option>`).join('')}</select></td>
+        <td>${!u.active ? tag('Poistettu käytöstä', 'muted') : u.registered ? tag('Aktiivinen', 'ok') : tag('Ei vielä tunnusta', 'warn')}</td>
+        <td class="nowrap">${u.id !== ME.user.id ? `<button class="btn small" data-toggle="${u.id}" data-active="${u.active}">${u.active ? 'Poista käytöstä' : 'Ota käyttöön'}</button>` : ''}
+          ${isAdmin() && u.id !== ME.user.id ? ` <button class="btn small ghost" data-pw="${u.id}">Vaihda salasana</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+    <form class="panel" id="uf" style="max-width:720px"><h3>${isAdmin() ? 'Lisää käyttäjä' : 'Lisää työntekijä'}</h3><div class="grid cols-2">
+      <div class="field"><label>Nimi</label><input name="name" required></div><div class="field"><label>Sähköposti</label><input name="email" type="email" required></div>
+      <div class="field"><label>Puhelin</label><input name="phone"></div>
+      <div class="field"><label>Rooli</label><select name="role">${roles.map((r) => `<option value="${r}">${ROLES[r]}</option>`).join('')}</select></div>
+      ${isAdmin() ? '<div class="field"><label>Alkusalasana (väh. 8 merkkiä)</label><input name="password" minlength="8" required></div>' : ''}</div>
+      <button class="btn primary">Lisää</button></form>`);
+  $('#uf').onsubmit = async (e) => { e.preventDefault(); if (await act(() => api('api/users', { method: 'POST', body: formData(e.target) }), 'Lisätty')) viewUsers(); };
+  $$('[data-role]').forEach((s) => (s.onchange = () => act(() => api(`api/users/${s.dataset.role}`, { method: 'PUT', body: { role: s.value } }), 'Rooli vaihdettu')));
+  $$('[data-toggle]').forEach((b) => (b.onclick = async () => { if (await act(() => api(`api/users/${b.dataset.toggle}`, { method: 'PUT', body: { active: b.dataset.active !== '1' } }))) viewUsers(); }));
+  $$('[data-pw]').forEach((b) => (b.onclick = async () => { const pw = prompt('Uusi salasana (väh. 8 merkkiä)'); if (pw) await act(() => api(`api/users/${b.dataset.pw}`, { method: 'PUT', body: { password: pw } }), 'Salasana vaihdettu'); }));
+}
+
+// ======================= Asetukset =======================
+async function viewSettings() {
+  const links = await api('api/org/links');
+  const s = ME.org.settings || {};
+  const boardUrl = ME.org.display_token ? `${new URL('board.html', location.href).href.split('#')[0]}?t=${ME.org.display_token}` : '';
+  main(`<h1>Asetukset</h1>
+    <div class="grid cols-2">
+      <div class="panel"><h3>Ulkoasu ja ilmoitukset</h3>
+        <p>${themeSwitch().replace('id="themeToggle"', 'id="themeToggle2"')}</p>
+        <p class="muted small">Tumma tila on oletus, jotta näyttö ei hohda pimeässä valvomossa.</p>
+        <button class="btn" id="push">🔔 Ota push-ilmoitukset käyttöön</button> <button class="btn ghost small" id="pushTest">Lähetä testi</button>
+        <p class="hint">iPhonessa ja iPadissa lisää sovellus ensin kotivalikkoon (Jaa → Lisää Koti-valikkoon), jolloin push-ilmoitukset toimivat.</p>
+        <h3>Vaihda salasana</h3><form id="pwf" data-nodirty><div class="field"><input type="password" name="current" placeholder="Nykyinen salasana" required></div>
+          <div class="field"><input type="password" name="password" placeholder="Uusi salasana (väh. 8)" minlength="8" required></div><button class="btn">Vaihda</button></form>
+      </div>
+      <div class="panel"><h3>Yritys</h3><dl class="kv"><dt>Nimi</dt><dd>${esc(ME.org.name)}</dd><dt>Y-tunnus</dt><dd>${esc(ME.org.business_id || '–')}</dd>
+        ${ME.org.join_code ? `<dt>${isCustomer() ? 'Liittymiskoodi urakoitsijoille' : 'Yrityskoodi työntekijöille'}</dt><dd class="mono" style="font-size:1.2rem;color:var(--accent)">${esc(ME.org.join_code)}</dd>` : ''}</dl>
+        <h3>${isCustomer() ? 'Urakoitsijat' : 'Tilaajat'}</h3>${links.map((l) => `<div>• ${esc(l.name)} <span class="muted small">${esc(l.business_id || '')}</span></div>`).join('') || '<p class="muted">Ei vielä yhtään.</p>'}
+        ${isContractorAdmin() ? '<form id="lf" class="actions" style="margin-top:.6rem"><input name="code" placeholder="Tilaajan liittymiskoodi" required style="max-width:240px"><button class="btn primary">Liity tilaajaan</button></form>' : ''}
+      </div>
+      ${isAdmin() ? `<form class="panel" id="sf"><h3>Toimintasäännöt</h3>
+        <label class="check"><input type="checkbox" name="requireSitePermit" ${s.requireSitePermit ? 'checked' : ''}> Työmaalupa vaaditaan: työlupaa ei voi myöntää urakoitsijan henkilölle ilman voimassa olevaa työmaalupaa</label>
+        <label class="check"><input type="checkbox" name="hourWarnings" ${s.hourWarnings ? 'checked' : ''}> Varoita tuntikirjauksista, joille ei ole voimassa olevaa työlupaa</label>
+        <div class="field" style="margin-top:.6rem"><label>Varoita vanhenevasta työluvasta (minuuttia ennen)</label><input type="number" name="expiryWarnMinutes" min="5" value="${s.expiryWarnMinutes}" style="max-width:140px"></div>
+        <button class="btn primary">Tallenna</button></form>
+      <div class="panel"><h3>📺 Valvomonäyttö</h3><p class="muted small">Avaa osoite TV:ssä tai valvomon näytöllä. Näyttö päivittyy reaaliajassa eikä vaadi kirjautumista. Pidä osoite vain omassa käytössä.</p>
+        <input readonly value="${esc(boardUrl)}" id="boardUrl" onclick="this.select()"><div class="actions" style="margin-top:.6rem"><a class="btn" target="_blank" href="${esc(boardUrl)}">Avaa</a><button class="btn ghost" id="newToken">Luo uusi osoite</button></div></div>` : ''}
+    </div>`);
+  const t2 = $('#themeToggle2'); t2.onchange = () => { setTheme(t2.checked ? 'dark' : 'light'); const t = $('#themeToggle'); if (t) t.checked = t2.checked; };
+  $('#push').onclick = enablePush;
+  $('#pushTest').onclick = () => act(() => api('api/push/test', { method: 'POST' }));
+  $('#pwf').onsubmit = async (e) => { e.preventDefault(); if (await act(() => api('api/auth/password', { method: 'POST', body: formData(e.target) }), 'Salasana vaihdettu')) e.target.reset(); };
+  $('#lf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/org/links', { method: 'POST', body: formData(e.target) }), 'Liitetty tilaajaan')) viewSettings(); });
+  $('#sf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/org', { method: 'PUT', body: { settings: formData(e.target) } }), 'Asetukset tallennettu')) { await refreshMe(); viewSettings(); } });
+  $('#newToken')?.addEventListener('click', async () => { if (confirm('Vanha näyttöosoite lakkaa toimimasta. Jatketaanko?') && await act(() => api('api/org/display-token', { method: 'POST' }))) { await refreshMe(); viewSettings(); } });
+}
+
+async function viewNotifications() {
+  const list = await api('api/notifications');
+  main(`<div class="topbar"><h1>Ilmoitukset</h1><button class="btn" id="readAll">Merkitse luetuiksi</button></div>
+    <div class="panel" style="padding:0">${list.map((n) => `<a class="notif ${n.read ? '' : 'unread'}" href="${esc(n.link || '#/notifications')}">
+      <div>${n.level === 'danger' ? '🚨' : n.level === 'warning' ? '⚠' : n.level === 'success' ? '✅' : 'ℹ'} <b>${esc(n.title)}</b></div>
+      <div class="small">${esc(n.body || '')}</div><div class="small muted">${fmt(n.created_at.includes('T') ? n.created_at : n.created_at.replace(' ', 'T') + 'Z')}</div></a>`).join('') || '<p class="muted" style="padding:1rem">Ei ilmoituksia.</p>'}</div>`);
+  $('#readAll').onclick = async () => { await act(() => api('api/notifications/read', { method: 'POST' })); setUnread(0); viewNotifications(); };
+}
+
+// ======================= PWA ja push =======================
+const b64ToU8 = (b64) => { const p = '='.repeat((4 - (b64.length % 4)) % 4); const raw = atob((b64 + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...raw].map((c) => c.charCodeAt(0))); };
+async function enablePush() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return toast('Tämä selain ei tue push-ilmoituksia. iPhonessa lisää sovellus ensin Koti-valikkoon.', 'warning');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') return toast('Ilmoituslupaa ei annettu', 'warning');
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(ME.vapidKey) }));
+    await api('api/push/subscribe', { method: 'POST', body: sub.toJSON() });
+    toast('Push-ilmoitukset käytössä', 'success');
+    $('#pushAlert')?.remove();
+  } catch (e) { toast('Push-tilaus epäonnistui: ' + e.message, 'danger'); }
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// ======================= Käynnistys =======================
+async function refreshMe() { ME = await api('api/me'); }
+async function boot() {
+  try { await refreshMe(); } catch { return renderAuth(); }
+  renderShell();
+  connectEvents();
+  route();
+  // Push-tilaus uusitaan hiljaa, jos lupa on jo annettu
+  if ('Notification' in window && Notification.permission === 'granted' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((s) => s && api('api/push/subscribe', { method: 'POST', body: s.toJSON() })).catch(() => {});
+  }
+}
+boot();

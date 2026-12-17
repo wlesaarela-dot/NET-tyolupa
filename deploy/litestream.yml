@@ -1,0 +1,5 @@
+# Litestream: tietokanta /data/tyolupa.db -> gs://$GCS_BUCKET/db
+dbs:
+  - path: /data/tyolupa.db
+    replica:
+      url: ${LITESTREAM_REPLICA_URL}

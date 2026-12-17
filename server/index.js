@@ -1,0 +1,1011 @@
+// TYÖLUPA – palvelin
+const express = require('express');
+const multer = require('multer');
+const crypto = require('crypto');
+const path = require('path');
+const fs = require('fs');
+const { q, DATA_DIR } = require('./db');
+const S = require('./services');
+const { nowIso, notify, orgUsers, audit, emit, RuleError } = S;
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+app.use((req, res, next) => { req.body = req.body || {}; next(); });
+app.use(express.static(path.join(__dirname, '..', 'public')));
+// API-vastauksia ei saa tallentaa välimuisteihin (Firebase Hostingin CDN)
+app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
+
+// Firebase Hosting välittää Cloud Runiin vain evästeen nimeltä __session
+const COOKIE = process.env.SESSION_COOKIE || '__session';
+// Alipolku, jonka alla sovellus toimii (esim. /NET). Tyhjä = juuri.
+const BASE_PATH = (process.env.BASE_PATH || '').replace(/\/+$/, '');
+const COOKIE_PATH = BASE_PATH || '/';
+
+// ======================= Apufunktiot =======================
+const hashPw = (pw) => {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return `${salt}:${crypto.scryptSync(pw, salt, 64).toString('hex')}`;
+};
+const checkPw = (pw, stored) => {
+  if (!stored) return false;
+  const [salt, hash] = stored.split(':');
+  const h = crypto.scryptSync(pw, salt, 64);
+  return crypto.timingSafeEqual(h, Buffer.from(hash, 'hex'));
+};
+const bad = (res, msg, status = 400, details) => res.status(status).json({ error: msg, details });
+const wrap = (fn) => (req, res) => {
+  try {
+    const r = fn(req, res);
+    if (r instanceof Promise) r.catch((e) => handleErr(e, res));
+  } catch (e) { handleErr(e, res); }
+};
+function handleErr(e, res) {
+  if (e instanceof RuleError || e.status) return bad(res, e.message, e.status || 400, e.details);
+  console.error(e);
+  bad(res, 'Palvelinvirhe', 500);
+}
+const fail = (msg, status = 400, details) => { const e = new Error(msg); e.status = status; e.details = details; throw e; };
+
+const CUSTOMER_ROLES = ['admin', 'supervisor', 'operator'];
+const isCustomer = (u) => CUSTOMER_ROLES.includes(u.role);
+const isManager = (u) => u.role === 'admin' || u.role === 'supervisor';
+const publicUser = (u) => u && ({ id: u.id, org_id: u.org_id, email: u.email, name: u.name, phone: u.phone, role: u.role, active: u.active, registered: !!u.password_hash });
+const linkedCustomerIds = (u) => isCustomer(u) ? [u.org_id]
+  : q.all(`SELECT customer_id FROM org_links WHERE contractor_id=?`, u.org_id).map((r) => r.customer_id);
+
+function parseCookies(h = '') {
+  // Ensimmäinen samanniminen eväste voittaa: selain lähettää tarkemman polun (esim. /NET) evästeen ensin,
+  // joten saman domainin muiden sovellusten __session-eväste ei sotke kirjautumista.
+  const out = {};
+  for (const part of h.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k && !(k in out)) { try { out[k] = decodeURIComponent(v.join('=')); } catch { out[k] = v.join('='); } }
+  }
+  return out;
+}
+function createSession(res, userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const exp = new Date(Date.now() + 30 * 86400000).toISOString();
+  q.run(`INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)`, token, userId, exp);
+  res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=${COOKIE_PATH}; Max-Age=${30 * 86400}${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
+  return token;
+}
+function auth(req, res, next) {
+  const cookies = parseCookies(req.headers.cookie);
+  const token = cookies[COOKIE] || cookies.sid || (req.headers.authorization || '').replace(/^Bearer /, '');
+  const row = token && q.get(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>? AND u.active=1`, token, nowIso());
+  if (!row) return bad(res, 'Kirjaudu sisään', 401);
+  req.user = row;
+  req.token = token;
+  next();
+}
+const need = (pred, msg = 'Ei oikeutta') => (req, res, next) => (pred(req.user) ? next() : bad(res, msg, 403));
+
+// ======================= Rekisteröinti ja kirjautuminen =======================
+function validateNewUser({ name, email, password }) {
+  if (!name || !email || !password) fail('Nimi, sähköposti ja salasana vaaditaan');
+  if (password.length < 8) fail('Salasanan on oltava vähintään 8 merkkiä');
+  if (q.get(`SELECT id FROM users WHERE email=? AND password_hash IS NOT NULL`, email.toLowerCase())) fail('Sähköposti on jo käytössä');
+}
+
+app.post('/api/register/customer', wrap((req, res) => {
+  const { orgName, businessId, name, email, password, phone } = req.body;
+  if (!orgName) fail('Yrityksen nimi vaaditaan');
+  validateNewUser(req.body);
+  const user = q.tx(() => {
+    const org = q.run(`INSERT INTO orgs (name,kind,business_id,join_code,display_token,settings) VALUES (?,?,?,?,?,?)`,
+      orgName, 'customer', businessId || null, S.randomCode(8), crypto.randomBytes(16).toString('hex'), JSON.stringify(S.DEFAULT_SETTINGS));
+    const u = q.run(`INSERT INTO users (org_id,email,name,phone,role,password_hash) VALUES (?,?,?,?,?,?)`,
+      org.lastInsertRowid, email.toLowerCase(), name, phone || null, 'admin', hashPw(password));
+    return q.get(`SELECT * FROM users WHERE id=?`, u.lastInsertRowid);
+  });
+  createSession(res, user.id);
+  res.json({ user: publicUser(user) });
+}));
+
+app.post('/api/register/contractor', wrap((req, res) => {
+  const { orgName, businessId, name, email, password, phone, customerCode } = req.body;
+  if (!orgName) fail('Yrityksen nimi vaaditaan');
+  validateNewUser(req.body);
+  const customer = customerCode ? q.get(`SELECT id FROM orgs WHERE join_code=? AND kind='customer'`, customerCode.trim().toUpperCase()) : null;
+  if (customerCode && !customer) fail('Tilaajan liittymiskoodia ei löytynyt');
+  const user = q.tx(() => {
+    const org = q.run(`INSERT INTO orgs (name,kind,business_id,join_code) VALUES (?,?,?,?)`, orgName, 'contractor', businessId || null, S.randomCode(8));
+    if (customer) q.run(`INSERT INTO org_links (customer_id,contractor_id) VALUES (?,?)`, customer.id, org.lastInsertRowid);
+    const u = q.run(`INSERT INTO users (org_id,email,name,phone,role,password_hash) VALUES (?,?,?,?,?,?)`,
+      org.lastInsertRowid, email.toLowerCase(), name, phone || null, 'contractor_admin', hashPw(password));
+    return q.get(`SELECT * FROM users WHERE id=?`, u.lastInsertRowid);
+  });
+  createSession(res, user.id);
+  res.json({ user: publicUser(user) });
+}));
+
+// Työntekijä luo itse tunnuksen, jos hänet on lisätty urakoitsijan henkilöstöön
+app.post('/api/register/worker', wrap((req, res) => {
+  const { contractorCode, email, password, name, phone } = req.body;
+  const org = q.get(`SELECT id FROM orgs WHERE join_code=? AND kind='contractor'`, (contractorCode || '').trim().toUpperCase());
+  if (!org) fail('Urakoitsijan koodia ei löytynyt');
+  if (!password || password.length < 8) fail('Salasanan on oltava vähintään 8 merkkiä');
+  const u = q.get(`SELECT * FROM users WHERE org_id=? AND email=?`, org.id, (email || '').toLowerCase());
+  if (!u) fail('Sähköpostia ei löydy urakoitsijan henkilöstöstä. Pyydä työnantajaasi lisäämään sinut ensin.');
+  if (u.password_hash) fail('Tunnus on jo luotu. Kirjaudu sisään.');
+  q.run(`UPDATE users SET password_hash=?, name=COALESCE(?,name), phone=COALESCE(?,phone) WHERE id=?`, hashPw(password), name || null, phone || null, u.id);
+  createSession(res, u.id);
+  res.json({ user: publicUser(q.get(`SELECT * FROM users WHERE id=?`, u.id)) });
+}));
+
+app.post('/api/auth/login', wrap((req, res) => {
+  const u = q.get(`SELECT * FROM users WHERE email=? AND active=1`, (req.body.email || '').toLowerCase());
+  if (!u || !checkPw(req.body.password || '', u.password_hash)) fail('Väärä sähköposti tai salasana', 401);
+  createSession(res, u.id);
+  res.json({ user: publicUser(u) });
+}));
+app.post('/api/auth/logout', auth, (req, res) => {
+  q.run(`DELETE FROM sessions WHERE token=?`, req.token);
+  res.setHeader('Set-Cookie', `${COOKIE}=; Path=${COOKIE_PATH}; Max-Age=0`);
+  res.json({ ok: true });
+});
+app.post('/api/auth/password', auth, wrap((req, res) => {
+  if (!checkPw(req.body.current || '', req.user.password_hash)) fail('Nykyinen salasana on väärä');
+  if (!req.body.password || req.body.password.length < 8) fail('Salasanan on oltava vähintään 8 merkkiä');
+  q.run(`UPDATE users SET password_hash=? WHERE id=?`, hashPw(req.body.password), req.user.id);
+  res.json({ ok: true });
+}));
+
+app.get('/api/me', auth, (req, res) => {
+  const org = q.get(`SELECT id,name,kind,business_id,join_code,display_token,settings FROM orgs WHERE id=?`, req.user.org_id);
+  org.settings = isCustomer(req.user) ? S.orgSettings(org.id) : {};
+  if (!(req.user.role === 'admin' || req.user.role === 'contractor_admin')) { delete org.display_token; }
+  if (req.user.role === 'worker') delete org.join_code;
+  const unread = q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, req.user.id).n;
+  res.json({ user: publicUser(req.user), org, unread, vapidKey: S.VAPID.publicKey });
+});
+
+// ======================= Kaikki alla vaatii kirjautumisen =======================
+const api = express.Router();
+api.use(auth);
+
+// ---------- Organisaatio ja asetukset ----------
+api.put('/org', need((u) => u.role === 'admin' || u.role === 'contractor_admin'), wrap((req, res) => {
+  const { name, business_id, settings } = req.body;
+  const cur = q.get(`SELECT * FROM orgs WHERE id=?`, req.user.org_id);
+  const merged = isCustomer(req.user) ? { ...S.orgSettings(cur.id), ...(settings || {}) } : {};
+  if (merged.expiryWarnMinutes !== undefined) merged.expiryWarnMinutes = Math.max(5, parseInt(merged.expiryWarnMinutes, 10) || 120);
+  q.run(`UPDATE orgs SET name=COALESCE(?,name), business_id=COALESCE(?,business_id), settings=? WHERE id=?`, name || null, business_id || null, JSON.stringify(merged), cur.id);
+  audit(req.user, 'org', cur.id, 'update', req.body);
+  res.json({ ok: true });
+}));
+api.post('/org/display-token', need((u) => u.role === 'admin'), (req, res) => {
+  const t = crypto.randomBytes(16).toString('hex');
+  q.run(`UPDATE orgs SET display_token=? WHERE id=?`, t, req.user.org_id);
+  res.json({ display_token: t });
+});
+api.get('/org/links', (req, res) => {
+  const rows = isCustomer(req.user)
+    ? q.all(`SELECT o.id,o.name,o.business_id,l.created_at FROM org_links l JOIN orgs o ON o.id=l.contractor_id WHERE l.customer_id=? ORDER BY o.name`, req.user.org_id)
+    : q.all(`SELECT o.id,o.name,o.business_id,l.created_at FROM org_links l JOIN orgs o ON o.id=l.customer_id WHERE l.contractor_id=? ORDER BY o.name`, req.user.org_id);
+  res.json(rows);
+});
+api.post('/org/links', need((u) => u.role === 'contractor_admin'), wrap((req, res) => {
+  const c = q.get(`SELECT id,name FROM orgs WHERE join_code=? AND kind='customer'`, (req.body.code || '').trim().toUpperCase());
+  if (!c) fail('Tilaajan liittymiskoodia ei löytynyt');
+  q.run(`INSERT OR IGNORE INTO org_links (customer_id,contractor_id) VALUES (?,?)`, c.id, req.user.org_id);
+  notify(orgUsers(c.id, ['admin']), { title: 'Uusi urakoitsija liittyi', body: q.get(`SELECT name FROM orgs WHERE id=?`, req.user.org_id).name, link: '#/settings' });
+  res.json({ ok: true, customer: c });
+}));
+
+// ---------- Käyttäjät ----------
+api.get('/users', (req, res) => {
+  res.json(q.all(`SELECT * FROM users WHERE org_id=? ORDER BY name`, req.user.org_id).map(publicUser));
+});
+api.post('/users', need((u) => u.role === 'admin' || u.role === 'contractor_admin'), wrap((req, res) => {
+  const { name, email, phone, role, password } = req.body;
+  if (!name || !email) fail('Nimi ja sähköposti vaaditaan');
+  const allowed = req.user.role === 'admin' ? CUSTOMER_ROLES : ['contractor_admin', 'worker'];
+  if (!allowed.includes(role)) fail('Virheellinen rooli');
+  if (q.get(`SELECT id FROM users WHERE email=?`, email.toLowerCase())) fail('Sähköposti on jo käytössä');
+  if (password && password.length < 8) fail('Salasanan on oltava vähintään 8 merkkiä');
+  // Tilaajan admin antaa alkusalasanan. Urakoitsija lisää työntekijän henkilöstöön, ja työntekijä luo tunnuksen itse.
+  const r = q.run(`INSERT INTO users (org_id,email,name,phone,role,password_hash) VALUES (?,?,?,?,?,?)`,
+    req.user.org_id, email.toLowerCase(), name, phone || null, role, password ? hashPw(password) : null);
+  audit(req.user, 'user', r.lastInsertRowid, 'create', { email, role });
+  res.json(publicUser(q.get(`SELECT * FROM users WHERE id=?`, r.lastInsertRowid)));
+}));
+api.put('/users/:id', need((u) => u.role === 'admin' || u.role === 'contractor_admin'), wrap((req, res) => {
+  const u = q.get(`SELECT * FROM users WHERE id=? AND org_id=?`, req.params.id, req.user.org_id);
+  if (!u) fail('Käyttäjää ei löytynyt', 404);
+  const { name, phone, role, active, password } = req.body;
+  const allowed = req.user.role === 'admin' ? CUSTOMER_ROLES : ['contractor_admin', 'worker'];
+  if (role && !allowed.includes(role)) fail('Virheellinen rooli');
+  if (u.id === req.user.id && (active === false || active === 0)) fail('Et voi poistaa omaa tunnustasi käytöstä');
+  q.run(`UPDATE users SET name=COALESCE(?,name), phone=COALESCE(?,phone), role=COALESCE(?,role), active=COALESCE(?,active) WHERE id=?`,
+    name || null, phone ?? null, role || null, active === undefined ? null : (active ? 1 : 0), u.id);
+  if (password) { if (password.length < 8) fail('Salasanan on oltava vähintään 8 merkkiä'); q.run(`UPDATE users SET password_hash=? WHERE id=?`, hashPw(password), u.id); }
+  if (active === false || active === 0) q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
+  audit(req.user, 'user', u.id, 'update', { name, role, active });
+  res.json(publicUser(q.get(`SELECT * FROM users WHERE id=?`, u.id)));
+}));
+
+// Työntekijät, jotka voidaan liittää työlupaan (tilaajan omat + liitettyjen urakoitsijoiden työntekijät)
+api.get('/workers', need(isCustomer), (req, res) => {
+  const from = req.query.from || nowIso(), to = req.query.to || nowIso();
+  const settings = S.orgSettings(req.user.org_id);
+  const rows = q.all(`SELECT u.id,u.name,u.email,u.phone,u.role,o.id org_id,o.name org_name,o.kind
+      FROM users u JOIN orgs o ON o.id=u.org_id
+      WHERE u.active=1 AND (u.org_id=? OR u.org_id IN (SELECT contractor_id FROM org_links WHERE customer_id=?))
+      ORDER BY o.kind DESC, o.name, u.name`, req.user.org_id, req.user.org_id);
+  res.json(rows.map((w) => {
+    const sp = w.kind === 'contractor' ? S.validSitePermit(req.user.org_id, w.id, from, to) : null;
+    return { ...w, site_permit_ok: w.kind === 'customer' || !settings.requireSitePermit || !!sp, site_permit_valid_to: sp?.valid_to || null };
+  }));
+});
+
+// ---------- Laitokset ja konekanta ----------
+api.get('/plants', (req, res) => {
+  const ids = linkedCustomerIds(req.user);
+  if (!ids.length) return res.json([]);
+  res.json(q.all(`SELECT p.*, (SELECT COUNT(*) FROM equipment e WHERE e.plant_id=p.id) equipment_count
+      FROM plants p WHERE p.org_id IN (${ids.map(() => '?').join(',')}) ORDER BY p.name`, ...ids));
+});
+const ownPlant = (req) => {
+  const p = q.get(`SELECT * FROM plants WHERE id=? AND org_id=?`, req.params.id || req.body.plant_id, req.user.org_id);
+  if (!p) fail('Laitosta ei löytynyt', 404);
+  return p;
+};
+api.post('/plants', need((u) => u.role === 'admin'), wrap((req, res) => {
+  if (!req.body.name) fail('Nimi vaaditaan');
+  const r = q.run(`INSERT INTO plants (org_id,name,location,description) VALUES (?,?,?,?)`, req.user.org_id, req.body.name, req.body.location || null, req.body.description || null);
+  res.json(q.get(`SELECT * FROM plants WHERE id=?`, r.lastInsertRowid));
+}));
+api.put('/plants/:id', need((u) => u.role === 'admin'), wrap((req, res) => {
+  const p = ownPlant(req);
+  q.run(`UPDATE plants SET name=COALESCE(?,name), location=?, description=? WHERE id=?`, req.body.name || null, req.body.location ?? p.location, req.body.description ?? p.description, p.id);
+  res.json(q.get(`SELECT * FROM plants WHERE id=?`, p.id));
+}));
+api.delete('/plants/:id', need((u) => u.role === 'admin'), wrap((req, res) => {
+  const p = ownPlant(req);
+  if (q.get(`SELECT id FROM permits WHERE plant_id=? LIMIT 1`, p.id) || q.get(`SELECT id FROM net_forms WHERE plant_id=? LIMIT 1`, p.id))
+    fail('Laitokseen liittyy työlupia tai NET-kaavakkeita, sitä ei voi poistaa');
+  q.run(`DELETE FROM plants WHERE id=?`, p.id);
+  res.json({ ok: true });
+}));
+api.get('/plants/:id/equipment', wrap((req, res) => {
+  const p = q.get(`SELECT * FROM plants WHERE id=?`, req.params.id);
+  if (!p || !linkedCustomerIds(req.user).includes(p.org_id)) fail('Laitosta ei löytynyt', 404);
+  res.json(q.all(`SELECT e.*, (SELECT COUNT(*) FROM files f WHERE f.equipment_id=e.id) file_count FROM equipment e WHERE plant_id=? ORDER BY position`, p.id));
+}));
+const ownEquipment = (req) => {
+  const e = q.get(`SELECT e.* FROM equipment e JOIN plants p ON p.id=e.plant_id WHERE e.id=? AND p.org_id=?`, req.params.id, req.user.org_id);
+  if (!e) fail('Laitetta ei löytynyt', 404);
+  return e;
+};
+api.post('/equipment', need(isManager), wrap((req, res) => {
+  const p = ownPlant(req);
+  const { position, name, type, energy_sources, notes, parent_id } = req.body;
+  if (!position || !name) fail('Positio ja nimi vaaditaan');
+  const r = q.run(`INSERT INTO equipment (plant_id,parent_id,position,name,type,energy_sources,notes) VALUES (?,?,?,?,?,?,?)`,
+    p.id, parent_id || null, position, name, type || null, energy_sources || null, notes || null);
+  res.json(q.get(`SELECT * FROM equipment WHERE id=?`, r.lastInsertRowid));
+}));
+api.get('/equipment/:id', wrap((req, res) => {
+  const e = q.get(`SELECT e.*, p.org_id, p.name plant_name FROM equipment e JOIN plants p ON p.id=e.plant_id WHERE e.id=?`, req.params.id);
+  if (!e || !linkedCustomerIds(req.user).includes(e.org_id)) fail('Laitetta ei löytynyt', 404);
+  e.files = q.all(`SELECT id,original_name,mime,size,folder,created_at FROM files WHERE equipment_id=? ORDER BY created_at DESC`, e.id);
+  res.json(e);
+}));
+api.put('/equipment/:id', need(isManager), wrap((req, res) => {
+  const e = ownEquipment(req);
+  const b = req.body;
+  q.run(`UPDATE equipment SET position=?, name=?, type=?, energy_sources=?, notes=?, parent_id=? WHERE id=?`,
+    b.position ?? e.position, b.name ?? e.name, b.type ?? e.type, b.energy_sources ?? e.energy_sources, b.notes ?? e.notes, b.parent_id ?? e.parent_id, e.id);
+  res.json(q.get(`SELECT * FROM equipment WHERE id=?`, e.id));
+}));
+api.delete('/equipment/:id', need((u) => u.role === 'admin'), wrap((req, res) => {
+  const e = ownEquipment(req);
+  if (q.get(`SELECT id FROM net_points WHERE equipment_id=? LIMIT 1`, e.id) || q.get(`SELECT id FROM permits WHERE equipment_id=? LIMIT 1`, e.id))
+    fail('Laite on käytössä NET-kaavakkeissa tai työluvissa, sitä ei voi poistaa');
+  for (const f of q.all(`SELECT stored_name FROM files WHERE equipment_id=?`, e.id)) fs.rm(path.join(DATA_DIR, 'uploads', f.stored_name), () => {});
+  q.run(`DELETE FROM equipment WHERE id=?`, e.id);
+  res.json({ ok: true });
+}));
+
+// ---------- Tiedostot (kuvat, PI-kaaviot) ----------
+const ALLOWED_MIME = /^(image\/(png|jpe?g|gif|webp|svg\+xml)|application\/pdf|application\/(vnd\.|x-)?(dwg|dxf)|application\/octet-stream)$/;
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: path.join(DATA_DIR, 'uploads'),
+    filename: (req, file, cb) => cb(null, crypto.randomBytes(16).toString('hex') + path.extname(file.originalname).toLowerCase().slice(0, 10)),
+  }),
+  limits: { fileSize: parseInt(process.env.MAX_UPLOAD_MB || '25', 10) * 1024 * 1024 },
+  fileFilter: (req, file, cb) => cb(null, ALLOWED_MIME.test(file.mimetype)),
+});
+api.post('/files', need(isCustomer), upload.array('files', 20), wrap((req, res) => {
+  if (!req.files?.length) fail('Ei tiedostoja tai tiedostotyyppi ei ole sallittu (kuvat, PDF, DWG/DXF)');
+  let plantId = req.body.plant_id || null, equipmentId = req.body.equipment_id || null;
+  if (equipmentId) {
+    const e = q.get(`SELECT e.plant_id FROM equipment e JOIN plants p ON p.id=e.plant_id WHERE e.id=? AND p.org_id=?`, equipmentId, req.user.org_id);
+    if (!e) fail('Laitetta ei löytynyt', 404);
+    plantId = e.plant_id;
+  } else if (plantId && !q.get(`SELECT id FROM plants WHERE id=? AND org_id=?`, plantId, req.user.org_id)) fail('Laitosta ei löytynyt', 404);
+  const folder = (req.body.folder || (equipmentId ? 'Laitekuvat' : 'Yleiset')).slice(0, 80);
+  const out = req.files.map((f) => {
+    const r = q.run(`INSERT INTO files (org_id,plant_id,equipment_id,folder,original_name,stored_name,mime,size,uploaded_by) VALUES (?,?,?,?,?,?,?,?,?)`,
+      req.user.org_id, plantId, equipmentId, folder, Buffer.from(f.originalname, 'latin1').toString('utf8'), f.filename, f.mimetype, f.size, req.user.id);
+    return q.get(`SELECT id,original_name,mime,size,folder,plant_id,equipment_id,created_at FROM files WHERE id=?`, r.lastInsertRowid);
+  });
+  res.json(out);
+}));
+api.get('/files', wrap((req, res) => {
+  const ids = linkedCustomerIds(req.user);
+  if (!isCustomer(req.user)) fail('Ei oikeutta', 403);
+  const where = [`f.org_id=?`], p = [ids[0]];
+  if (req.query.plant_id) { where.push('f.plant_id=?'); p.push(req.query.plant_id); }
+  if (req.query.folder) { where.push('f.folder=?'); p.push(req.query.folder); }
+  if (req.query.equipment_id) { where.push('f.equipment_id=?'); p.push(req.query.equipment_id); }
+  res.json(q.all(`SELECT f.id,f.original_name,f.mime,f.size,f.folder,f.plant_id,f.equipment_id,f.created_at,u.name uploader
+      FROM files f LEFT JOIN users u ON u.id=f.uploaded_by WHERE ${where.join(' AND ')} ORDER BY f.folder, f.original_name`, ...p));
+}));
+api.get('/files/folders', need(isCustomer), (req, res) => {
+  res.json(q.all(`SELECT folder, plant_id, COUNT(*) n FROM files WHERE org_id=? GROUP BY folder, plant_id ORDER BY folder`, req.user.org_id));
+});
+function canReadFile(user, f) {
+  if (f.org_id === user.org_id) return true;
+  // Urakoitsija näkee niiden NET-kaavakkeiden liitteet, joihin liittyy sille näkyvä työlupa
+  const nets = q.all(`SELECT net_id FROM net_files WHERE file_id=?`, f.id).map((r) => r.net_id);
+  return nets.some((n) => canSeeNet(user, q.get(`SELECT * FROM net_forms WHERE id=?`, n)));
+}
+api.get('/files/:id/raw', wrap((req, res) => {
+  const f = q.get(`SELECT * FROM files WHERE id=?`, req.params.id);
+  if (!f || !canReadFile(req.user, f)) fail('Tiedostoa ei löytynyt', 404);
+  res.setHeader('Content-Type', f.mime || 'application/octet-stream');
+  res.setHeader('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(f.original_name)}`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (f.mime === 'image/svg+xml') res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+  res.sendFile(path.join(DATA_DIR, 'uploads', f.stored_name));
+}));
+api.delete('/files/:id', need(isManager), wrap((req, res) => {
+  const f = q.get(`SELECT * FROM files WHERE id=? AND org_id=?`, req.params.id, req.user.org_id);
+  if (!f) fail('Tiedostoa ei löytynyt', 404);
+  q.run(`DELETE FROM files WHERE id=?`, f.id);
+  fs.rm(path.join(DATA_DIR, 'uploads', f.stored_name), () => {});
+  res.json({ ok: true });
+}));
+
+// ---------- NET-kaavakkeet ----------
+function canSeeNet(user, net) {
+  if (!net) return false;
+  if (isCustomer(user)) return net.org_id === user.org_id;
+  const permits = q.all(`SELECT * FROM permits WHERE net_id=?`, net.id);
+  return permits.some((p) => canSeePermit(user, p));
+}
+function loadNet(req, { write = false } = {}) {
+  const n = q.get(`SELECT * FROM net_forms WHERE id=?`, req.params.id);
+  if (!n || !canSeeNet(req.user, n)) fail('NET-kaavaketta ei löytynyt', 404);
+  if (write && !isCustomer(req.user)) fail('Ei oikeutta', 403);
+  return n;
+}
+function netDetails(n) {
+  const users = (id) => id && q.get(`SELECT name FROM users WHERE id=?`, id)?.name;
+  return {
+    ...n,
+    plant_name: n.plant_id ? q.get(`SELECT name FROM plants WHERE id=?`, n.plant_id)?.name : null,
+    created_by_name: users(n.created_by), ready_by_name: users(n.ready_by), released_by_name: users(n.released_by),
+    release_requested_by_name: users(n.release_requested_by),
+    points: q.all(`SELECT np.*, e.position eq_position, e.name eq_name,
+        ui.name isolated_by_name, uv.name verified_by_name, ur.name removed_by_name
+        FROM net_points np LEFT JOIN equipment e ON e.id=np.equipment_id
+        LEFT JOIN users ui ON ui.id=np.isolated_by LEFT JOIN users uv ON uv.id=np.verified_by LEFT JOIN users ur ON ur.id=np.removed_by
+        WHERE net_id=? ORDER BY seq, np.id`, n.id),
+    files: q.all(`SELECT f.id,f.original_name,f.mime,f.folder FROM net_files nf JOIN files f ON f.id=nf.file_id WHERE nf.net_id=?`, n.id),
+    permits: q.all(`SELECT id,number,title,type,status,valid_from,valid_to FROM permits WHERE net_id=? AND status!='template'`, n.id),
+    release_blockers: S.releaseBlockers(n.id),
+  };
+}
+const netChanged = (n) => {
+  const permitOrgs = q.all(`SELECT DISTINCT contractor_id FROM permits WHERE net_id=?`, n.id).map((r) => r.contractor_id);
+  emit([n.org_id, ...permitOrgs], { type: 'net', id: n.id });
+};
+api.get('/nets', wrap((req, res) => {
+  const where = [], p = [];
+  if (isCustomer(req.user)) { where.push('n.org_id=?'); p.push(req.user.org_id); }
+  else {
+    const visible = q.all(`SELECT DISTINCT net_id FROM permits WHERE net_id IS NOT NULL`).map((r) => r.net_id)
+      .filter((id) => canSeeNet(req.user, { id, org_id: -1 }));
+    if (!visible.length) return res.json([]);
+    where.push(`n.id IN (${visible.join(',')})`);
+  }
+  if (req.query.status === 'templates') where.push(`n.status='template'`);
+  else if (req.query.status === 'open') where.push(`n.status NOT IN ('released','template')`);
+  else if (req.query.status) { where.push('n.status=?'); p.push(req.query.status); }
+  else where.push(`n.status!='template'`);
+  res.json(q.all(`SELECT n.*, pl.name plant_name,
+      (SELECT COUNT(*) FROM net_points WHERE net_id=n.id) points_total,
+      (SELECT COUNT(*) FROM net_points WHERE net_id=n.id AND status='verified') points_verified,
+      (SELECT COUNT(*) FROM permits WHERE net_id=n.id AND status NOT IN ('completed','cancelled','template')) open_permits
+      FROM net_forms n LEFT JOIN plants pl ON pl.id=n.plant_id WHERE ${where.join(' AND ')} ORDER BY n.created_at DESC LIMIT 500`, ...p));
+}));
+function copyNet(src, user, asTemplate, templateName) {
+  return q.tx(() => {
+    const r = q.run(`INSERT INTO net_forms (org_id,plant_id,number,title,description,status,template_name,created_by) VALUES (?,?,?,?,?,?,?,?)`,
+      user.org_id, src.plant_id, asTemplate ? null : S.nextNumber('net_forms', user.org_id, 'NET'), src.title, src.description,
+      asTemplate ? 'template' : 'draft', asTemplate ? templateName : null, user.id);
+    const id = r.lastInsertRowid;
+    for (const pt of q.all(`SELECT * FROM net_points WHERE net_id=? ORDER BY seq, id`, src.id))
+      q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,note) VALUES (?,?,?,?,?,?,?,?)`,
+        id, pt.seq, pt.equipment_id, pt.point, pt.energy_type, pt.method, pt.lock_no, pt.note);
+    for (const f of q.all(`SELECT file_id FROM net_files WHERE net_id=?`, src.id)) q.run(`INSERT INTO net_files VALUES (?,?)`, id, f.file_id);
+    return id;
+  });
+}
+api.post('/nets', need(isCustomer), wrap((req, res) => {
+  let id;
+  if (req.body.template_id) {
+    const t = q.get(`SELECT * FROM net_forms WHERE id=? AND org_id=? AND status='template'`, req.body.template_id, req.user.org_id);
+    if (!t) fail('Pohjaa ei löytynyt', 404);
+    id = copyNet(t, req.user, false);
+  } else {
+    if (!req.body.title) fail('Otsikko vaaditaan');
+    if (req.body.plant_id) ownPlant(req);
+    id = q.run(`INSERT INTO net_forms (org_id,plant_id,number,title,description,created_by) VALUES (?,?,?,?,?,?)`,
+      req.user.org_id, req.body.plant_id || null, S.nextNumber('net_forms', req.user.org_id, 'NET'), req.body.title, req.body.description || null, req.user.id).lastInsertRowid;
+  }
+  audit(req.user, 'net', id, 'create');
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, id)));
+}));
+api.get('/nets/:id', wrap((req, res) => res.json(netDetails(loadNet(req)))));
+api.put('/nets/:id', need(isManager), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (!['draft', 'isolating', 'template'].includes(n.status)) fail('Valmiiksi merkittyä NET-kaavaketta ei voi muokata');
+  const b = req.body;
+  q.run(`UPDATE net_forms SET title=?, description=?, plant_id=?, template_name=? WHERE id=?`,
+    b.title ?? n.title, b.description ?? n.description, b.plant_id ?? n.plant_id, b.template_name ?? n.template_name, n.id);
+  netChanged(n);
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
+}));
+api.delete('/nets/:id', need(isManager), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (!['draft', 'template'].includes(n.status)) fail('Vain luonnoksen tai pohjan voi poistaa');
+  if (q.get(`SELECT id FROM permits WHERE net_id=? AND status!='template'`, n.id)) fail('NET on liitetty työlupaan');
+  q.run(`UPDATE permits SET net_id=NULL WHERE net_id=?`, n.id);
+  q.run(`DELETE FROM net_forms WHERE id=?`, n.id);
+  res.json({ ok: true });
+}));
+// Erotuskohdat (mitä pitää lukita)
+api.post('/nets/:id/points', need(isManager), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (!['draft', 'isolating', 'template'].includes(n.status)) fail('Valmiiksi merkittyyn NET-kaavakkeeseen ei voi lisätä kohtia');
+  const { point, energy_type, method, lock_no, equipment_id, note } = req.body;
+  if (!point || !energy_type || !method) fail('Kohta, energiamuoto ja erotustapa vaaditaan');
+  const seq = (q.get(`SELECT MAX(seq) m FROM net_points WHERE net_id=?`, n.id).m || 0) + 1;
+  q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,note) VALUES (?,?,?,?,?,?,?,?)`,
+    n.id, seq, equipment_id || null, point, energy_type, method, lock_no || null, note || null);
+  netChanged(n);
+  res.json(netDetails(n));
+}));
+api.put('/nets/:id/points/:pid', need(isCustomer), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  const pt = q.get(`SELECT * FROM net_points WHERE id=? AND net_id=?`, req.params.pid, n.id);
+  if (!pt) fail('Kohtaa ei löytynyt', 404);
+  const b = req.body;
+  if (['draft', 'isolating', 'template'].includes(n.status) && isManager(req.user)) {
+    q.run(`UPDATE net_points SET point=?, energy_type=?, method=?, lock_no=?, equipment_id=?, note=?, seq=? WHERE id=?`,
+      b.point ?? pt.point, b.energy_type ?? pt.energy_type, b.method ?? pt.method, b.lock_no ?? pt.lock_no, b.equipment_id ?? pt.equipment_id, b.note ?? pt.note, b.seq ?? pt.seq, pt.id);
+  } else if (b.lock_no !== undefined || b.note !== undefined) {
+    q.run(`UPDATE net_points SET lock_no=COALESCE(?,lock_no), note=COALESCE(?,note) WHERE id=?`, b.lock_no ?? null, b.note ?? null, pt.id);
+  }
+  netChanged(n);
+  res.json(netDetails(n));
+}));
+api.delete('/nets/:id/points/:pid', need(isManager), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (!['draft', 'template'].includes(n.status) && q.get(`SELECT status FROM net_points WHERE id=?`, req.params.pid)?.status !== 'pending')
+    fail('Lukittua kohtaa ei voi poistaa');
+  q.run(`DELETE FROM net_points WHERE id=? AND net_id=?`, req.params.pid, n.id);
+  netChanged(n);
+  res.json(netDetails(n));
+}));
+// Kenttäpäätteen toimenpiteet reaaliajassa: lukitse, varmista nollaenergia, poista lukitus
+api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
+  if (!['isolate', 'verify', 'remove', 'undo'].includes(req.params.action)) fail('Tuntematon toimenpide', 404);
+  const n = loadNet(req, { write: true });
+  if (n.status === 'template') fail('Pohjaan ei tehdä toimenpiteitä');
+  const pt = q.get(`SELECT * FROM net_points WHERE id=? AND net_id=?`, req.params.pid, n.id);
+  if (!pt) fail('Kohtaa ei löytynyt', 404);
+  const now = nowIso(), uid = req.user.id, a = req.params.action;
+  if (req.body.lock_no) q.run(`UPDATE net_points SET lock_no=? WHERE id=?`, req.body.lock_no, pt.id);
+  if (req.body.note) q.run(`UPDATE net_points SET note=? WHERE id=?`, req.body.note, pt.id);
+  if (a === 'isolate') {
+    if (!['draft', 'isolating'].includes(n.status)) fail('NET-tila on jo valmis');
+    if (pt.status !== 'pending') fail('Kohta on jo lukittu');
+    q.run(`UPDATE net_points SET status='isolated', isolated_by=?, isolated_at=? WHERE id=?`, uid, now, pt.id);
+    if (n.status === 'draft') q.run(`UPDATE net_forms SET status='isolating' WHERE id=?`, n.id);
+  } else if (a === 'verify') {
+    if (pt.status !== 'isolated') fail('Kohta on lukittava ennen varmistusta');
+    q.run(`UPDATE net_points SET status='verified', verified_by=?, verified_at=? WHERE id=?`, uid, now, pt.id);
+  } else if (a === 'undo') {
+    if (n.status !== 'isolating') fail('Toimenpidettä ei voi perua tässä tilassa');
+    if (pt.status === 'verified') q.run(`UPDATE net_points SET status='isolated', verified_by=NULL, verified_at=NULL WHERE id=?`, pt.id);
+    else if (pt.status === 'isolated') q.run(`UPDATE net_points SET status='pending', isolated_by=NULL, isolated_at=NULL WHERE id=?`, pt.id);
+  } else if (a === 'remove') {
+    if (!['ready', 'release_requested', 'releasing'].includes(n.status)) fail('Lukituksia voi poistaa vasta purettaessa valmista NET-tilaa');
+    const blockers = S.releaseBlockers(n.id);
+    if (blockers.length) throw new RuleError('NET-tilaa ei voi purkaa ennen kuin työt on kuitattu valmiiksi', blockers);
+    if (pt.status === 'removed') fail('Lukitus on jo poistettu');
+    q.run(`UPDATE net_points SET status='removed', removed_by=?, removed_at=? WHERE id=?`, uid, now, pt.id);
+    q.run(`UPDATE net_forms SET status='releasing' WHERE id=?`, n.id);
+    if (!q.get(`SELECT id FROM net_points WHERE net_id=? AND status!='removed'`, n.id)) {
+      q.run(`UPDATE net_forms SET status='released', released_by=?, released_at=? WHERE id=?`, uid, now, n.id);
+      notify(orgUsers(n.org_id, ['admin', 'supervisor']), { title: `NET-tila ${n.number} purettu`, body: n.title, link: `#/nets/${n.id}`, push: false });
+    }
+  }
+  audit(req.user, 'net_point', pt.id, a, { net: n.id });
+  netChanged(n);
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
+}));
+// NET-tila valmis → odottavat työluvat voidaan myöntää
+api.post('/nets/:id/ready', need(isCustomer), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (!['draft', 'isolating'].includes(n.status)) fail('NET-tila ei ole lukitusvaiheessa');
+  const pts = q.all(`SELECT status FROM net_points WHERE net_id=?`, n.id);
+  if (!pts.length) fail('NET-kaavakkeessa ei ole erotuskohtia');
+  const notDone = pts.filter((p) => p.status !== 'verified').length;
+  if (notDone) fail(`${notDone} erotuskohtaa ei ole lukittu ja varmistettu`);
+  q.run(`UPDATE net_forms SET status='ready', ready_by=?, ready_at=? WHERE id=?`, req.user.id, nowIso(), n.id);
+  const waiting = q.all(`SELECT * FROM permits WHERE net_id=? AND status='waiting_net'`, n.id);
+  for (const p of waiting) {
+    q.run(`UPDATE permits SET status='draft' WHERE id=?`, p.id);
+    notify([p.created_by, ...orgUsers(n.org_id, ['admin', 'supervisor'])], { title: `NET valmis – työlupa ${p.number} voidaan myöntää`, body: p.title, link: `#/permits/${p.id}` });
+    emit([p.org_id, p.contractor_id], { type: 'permit', id: p.id });
+  }
+  audit(req.user, 'net', n.id, 'ready');
+  netChanged(n);
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
+}));
+// Tilaajan purkuilmoitus: push-ilmoitus luvan työntekijöille ja urakoitsijalle
+api.post('/nets/:id/release-request', need(isManager), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (n.status !== 'ready') fail('Purkuilmoituksen voi lähettää vain valmiista NET-tilasta');
+  const reason = (req.body.reason || '').trim();
+  if (!reason) fail('Kerro purun syy');
+  q.run(`UPDATE net_forms SET status='release_requested', release_requested_by=?, release_requested_at=?, release_reason=? WHERE id=?`, req.user.id, nowIso(), reason, n.id);
+  const permits = q.all(`SELECT * FROM permits WHERE net_id=? AND status IN ('approved','draft','waiting_net')`, n.id);
+  const recipients = [];
+  for (const p of permits) {
+    recipients.push(...q.all(`SELECT user_id FROM permit_workers WHERE permit_id=?`, p.id).map((r) => r.user_id));
+    if (p.contractor_id) recipients.push(...orgUsers(p.contractor_id, ['contractor_admin']));
+  }
+  notify(recipients, { title: `⚠ NET-tila ${n.number} aiotaan purkaa`, body: `${n.title}. Syy: ${reason}. Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.`, link: `#/nets/${n.id}`, level: 'danger' });
+  notify(orgUsers(n.org_id, ['operator', 'supervisor', 'admin']).filter((u) => u !== req.user.id), { title: `NET ${n.number}: purkuilmoitus lähetetty`, body: reason, link: `#/nets/${n.id}`, level: 'warning', push: false });
+  audit(req.user, 'net', n.id, 'release_request', { reason });
+  netChanged(n);
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
+}));
+api.post('/nets/:id/release-cancel', need(isManager), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (n.status !== 'release_requested') fail('Purkuilmoitusta ei ole');
+  q.run(`UPDATE net_forms SET status='ready', release_reason=NULL WHERE id=?`, n.id);
+  netChanged(n);
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
+}));
+api.post('/nets/:id/files', need(isCustomer), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  const f = q.get(`SELECT id FROM files WHERE id=? AND org_id=?`, req.body.file_id, req.user.org_id);
+  if (!f) fail('Tiedostoa ei löytynyt', 404);
+  q.run(`INSERT OR IGNORE INTO net_files VALUES (?,?)`, n.id, f.id);
+  netChanged(n);
+  res.json(netDetails(n));
+}));
+api.delete('/nets/:id/files/:fid', need(isCustomer), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  q.run(`DELETE FROM net_files WHERE net_id=? AND file_id=?`, n.id, req.params.fid);
+  res.json(netDetails(n));
+}));
+api.post('/nets/:id/save-template', need(isManager), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  const id = copyNet(n, req.user, true, req.body.name || n.title);
+  res.json({ id });
+}));
+
+// ---------- Työluvat ----------
+function canSeePermit(user, p) {
+  if (!p) return false;
+  if (isCustomer(user)) return p.org_id === user.org_id;
+  if (user.role === 'contractor_admin') return p.contractor_id === user.org_id;
+  return !!q.get(`SELECT 1 FROM permit_workers WHERE permit_id=? AND user_id=?`, p.id, user.id);
+}
+function loadPermit(req) {
+  const p = q.get(`SELECT * FROM permits WHERE id=?`, req.params.id);
+  if (!p || !canSeePermit(req.user, p)) fail('Työlupaa ei löytynyt', 404);
+  return p;
+}
+function permitDetails(p) {
+  const name = (id) => id && q.get(`SELECT name FROM users WHERE id=?`, id)?.name;
+  const net = p.net_id ? q.get(`SELECT id,number,title,status FROM net_forms WHERE id=?`, p.net_id) : null;
+  return {
+    ...p,
+    checklist: JSON.parse(p.checklist || '{}'),
+    plant_name: p.plant_id ? q.get(`SELECT name FROM plants WHERE id=?`, p.plant_id)?.name : null,
+    equipment: p.equipment_id ? q.get(`SELECT id,position,name FROM equipment WHERE id=?`, p.equipment_id) : null,
+    contractor_name: p.contractor_id ? q.get(`SELECT name FROM orgs WHERE id=?`, p.contractor_id)?.name : null,
+    customer_name: q.get(`SELECT name FROM orgs WHERE id=?`, p.org_id)?.name,
+    created_by_name: name(p.created_by), approved_by_name: name(p.approved_by), completed_by_name: name(p.completed_by),
+    net,
+    workers: q.all(`SELECT u.id,u.name,u.phone,o.name org_name FROM permit_workers w JOIN users u ON u.id=w.user_id JOIN orgs o ON o.id=u.org_id WHERE w.permit_id=? ORDER BY u.name`, p.id),
+    blockers: ['draft', 'waiting_net'].includes(p.status) ? S.approvalBlockers(p) : [],
+    hours_total: q.get(`SELECT COALESCE(SUM(hours),0) h FROM hour_entries WHERE customer_id=? AND work_number=? AND status!='rejected'`, p.org_id, p.work_number || '')?.h,
+  };
+}
+const permitChanged = (p) => emit([p.org_id, p.contractor_id], { type: 'permit', id: p.id });
+function syncNetWait(permitId) {
+  const p = q.get(`SELECT * FROM permits WHERE id=?`, permitId);
+  if (!['draft', 'waiting_net'].includes(p.status)) return;
+  const netReady = p.net_id && q.get(`SELECT status FROM net_forms WHERE id=?`, p.net_id)?.status === 'ready';
+  const status = p.requires_net && !netReady ? 'waiting_net' : 'draft';
+  if (status !== p.status) q.run(`UPDATE permits SET status=? WHERE id=?`, status, p.id);
+}
+function setWorkers(p, ids) {
+  q.run(`DELETE FROM permit_workers WHERE permit_id=?`, p.id);
+  const allowedOrgs = [p.org_id, ...q.all(`SELECT contractor_id FROM org_links WHERE customer_id=?`, p.org_id).map((r) => r.contractor_id)];
+  for (const uid of [...new Set(ids || [])]) {
+    const u = q.get(`SELECT org_id FROM users WHERE id=? AND active=1`, uid);
+    if (!u || !allowedOrgs.includes(u.org_id)) fail('Työntekijä ei kuulu tilaajalle tai sen urakoitsijalle');
+    q.run(`INSERT INTO permit_workers VALUES (?,?)`, p.id, uid);
+  }
+}
+api.get('/permits', wrap((req, res) => {
+  const u = req.user, where = [], p = [];
+  if (isCustomer(u)) { where.push('p.org_id=?'); p.push(u.org_id); }
+  else if (u.role === 'contractor_admin') { where.push('p.contractor_id=?'); p.push(u.org_id); }
+  else { where.push('p.id IN (SELECT permit_id FROM permit_workers WHERE user_id=?)'); p.push(u.id); }
+  const st = req.query.status;
+  if (st === 'templates') where.push(`p.status='template'`);
+  else if (st === 'open') where.push(`p.status IN ('draft','waiting_net','approved')`);
+  else if (st) { where.push('p.status=?'); p.push(st); }
+  else where.push(`p.status!='template'`);
+  if (req.query.type) { where.push('p.type=?'); p.push(req.query.type); }
+  if (req.query.q) { where.push('(p.title LIKE ? OR p.number LIKE ? OR p.work_number LIKE ?)'); p.push(...Array(3).fill(`%${req.query.q}%`)); }
+  const rows = q.all(`SELECT p.*, pl.name plant_name, o.name contractor_name, n.number net_number, n.status net_status,
+      (SELECT GROUP_CONCAT(u.name, ', ') FROM permit_workers w JOIN users u ON u.id=w.user_id WHERE w.permit_id=p.id) worker_names
+      FROM permits p LEFT JOIN plants pl ON pl.id=p.plant_id LEFT JOIN orgs o ON o.id=p.contractor_id LEFT JOIN net_forms n ON n.id=p.net_id
+      WHERE ${where.join(' AND ')} ORDER BY CASE p.status WHEN 'approved' THEN 0 WHEN 'waiting_net' THEN 1 WHEN 'draft' THEN 2 ELSE 3 END, p.valid_to LIMIT 500`, ...p);
+  res.json(rows.map((r) => ({ ...r, checklist: undefined })));
+}));
+const PERMIT_FIELDS = ['plant_id', 'equipment_id', 'contractor_id', 'type', 'work_number', 'title', 'description', 'location', 'valid_from', 'valid_to', 'requires_net', 'net_id', 'checklist', 'template_name'];
+function cleanPermitInput(user, b) {
+  const out = {};
+  for (const k of PERMIT_FIELDS) if (b[k] !== undefined) out[k] = b[k] === '' ? null : b[k];
+  if (out.checklist && typeof out.checklist !== 'string') out.checklist = JSON.stringify(out.checklist);
+  if (out.requires_net !== undefined) out.requires_net = out.requires_net ? 1 : 0;
+  if (out.type && !S.PERMIT_PREFIX[out.type]) fail('Tuntematon lupatyyppi');
+  const orgId = isCustomer(user) ? user.org_id : out._customer;
+  if (out.plant_id && !q.get(`SELECT id FROM plants WHERE id=? AND org_id=?`, out.plant_id, orgId)) fail('Laitosta ei löytynyt');
+  if (out.net_id && !q.get(`SELECT id FROM net_forms WHERE id=? AND org_id=? AND status!='template'`, out.net_id, orgId)) fail('NET-kaavaketta ei löytynyt');
+  if (out.contractor_id && !q.get(`SELECT 1 FROM org_links WHERE customer_id=? AND contractor_id=?`, orgId, out.contractor_id)) fail('Urakoitsija ei ole liitetty');
+  return out;
+}
+api.post('/permits', need((u) => isCustomer(u) || u.role === 'contractor_admin'), wrap((req, res) => {
+  const u = req.user;
+  let orgId = u.org_id, data;
+  if (req.body.template_id) {
+    const t = q.get(`SELECT * FROM permits WHERE id=? AND status='template' AND org_id=?`, req.body.template_id, isCustomer(u) ? u.org_id : req.body.customer_id);
+    if (!t) fail('Pohjaa ei löytynyt', 404);
+    data = Object.fromEntries(PERMIT_FIELDS.map((k) => [k, t[k]]));
+    data.template_name = null; data.valid_from = null; data.valid_to = null; data.net_id = null;
+    if (!isCustomer(u)) data.contractor_id = u.org_id;
+    orgId = t.org_id;
+  } else {
+    if (!isCustomer(u)) {
+      orgId = parseInt(req.body.customer_id, 10);
+      if (!q.get(`SELECT 1 FROM org_links WHERE customer_id=? AND contractor_id=?`, orgId, u.org_id)) fail('Valitse tilaaja');
+      req.body.contractor_id = u.org_id;
+    }
+    data = cleanPermitInput(isCustomer(u) ? u : { ...u, org_id: orgId, role: 'admin' }, req.body);
+    if (!data.title || !data.type) fail('Otsikko ja lupatyyppi vaaditaan');
+  }
+  const asTemplate = !!req.body.as_template;
+  const id = q.tx(() => {
+    const cols = Object.keys(data).filter((k) => data[k] !== undefined);
+    const r = q.run(`INSERT INTO permits (org_id,number,status,created_by,${cols.join(',')}) VALUES (?,?,?,?,${cols.map(() => '?').join(',')})`,
+      orgId, asTemplate ? null : S.nextNumber('permits', orgId, S.PERMIT_PREFIX[data.type]), asTemplate ? 'template' : 'draft', u.id, ...cols.map((k) => data[k]));
+    const pid = r.lastInsertRowid;
+    if (req.body.workers) setWorkers({ id: pid, org_id: orgId }, req.body.workers);
+    if (!asTemplate) syncNetWait(pid);
+    return pid;
+  });
+  const p = q.get(`SELECT * FROM permits WHERE id=?`, id);
+  if (!isCustomer(u)) notify(orgUsers(orgId, ['admin', 'supervisor']), { title: `Uusi työlupahakemus ${p.number}`, body: `${p.title} (${q.get(`SELECT name FROM orgs WHERE id=?`, u.org_id).name})`, link: `#/permits/${id}` });
+  audit(u, 'permit', id, 'create');
+  permitChanged(p);
+  res.json(permitDetails(p));
+}));
+api.get('/permits/:id', wrap((req, res) => res.json(permitDetails(loadPermit(req)))));
+api.put('/permits/:id', wrap((req, res) => {
+  const p = loadPermit(req);
+  const u = req.user;
+  const editable = ['draft', 'waiting_net', 'template'].includes(p.status);
+  if (!(isManager(u) || (u.role === 'contractor_admin' && p.contractor_id === u.org_id && editable))) fail('Ei oikeutta', 403);
+  if (!editable) fail('Myönnettyä työlupaa ei voi muokata. Käytä jatkamista tai kuittausta.');
+  const data = cleanPermitInput({ ...u, org_id: p.org_id, role: 'admin' }, req.body);
+  if (u.role === 'contractor_admin') delete data.contractor_id;
+  q.tx(() => {
+    const cols = Object.keys(data);
+    if (cols.length) q.run(`UPDATE permits SET ${cols.map((c) => `${c}=?`).join(',')} WHERE id=?`, ...cols.map((k) => data[k]), p.id);
+    if (req.body.workers) setWorkers(p, req.body.workers);
+    syncNetWait(p.id);
+  });
+  permitChanged(p);
+  res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
+}));
+api.post('/permits/:id/approve', need(isManager), wrap((req, res) => {
+  const p = loadPermit(req);
+  if (!['draft', 'waiting_net'].includes(p.status)) fail('Lupaa ei voi myöntää tässä tilassa');
+  const blockers = S.approvalBlockers(p);
+  if (blockers.length) throw new RuleError('Työlupaa ei voi myöntää', blockers);
+  q.run(`UPDATE permits SET status='approved', approved_by=?, approved_at=?, warned_expiring=0, warned_expired=0 WHERE id=?`, req.user.id, nowIso(), p.id);
+  const workers = q.all(`SELECT user_id FROM permit_workers WHERE permit_id=?`, p.id).map((r) => r.user_id);
+  notify([...workers, p.created_by, ...(p.contractor_id ? orgUsers(p.contractor_id, ['contractor_admin']) : [])],
+    { title: `Työlupa ${p.number} myönnetty`, body: p.title, link: `#/permits/${p.id}`, level: 'success' });
+  audit(req.user, 'permit', p.id, 'approve');
+  permitChanged(p);
+  res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
+}));
+// Työ kuitataan valmiiksi (työntekijä, urakoitsija tai tilaaja)
+api.post('/permits/:id/complete', wrap((req, res) => {
+  const p = loadPermit(req);
+  if (p.status !== 'approved') fail('Vain myönnetyn työluvan voi kuitata valmiiksi');
+  q.run(`UPDATE permits SET status='completed', completed_by=?, completed_at=? WHERE id=?`, req.user.id, nowIso(), p.id);
+  notify([p.created_by, p.approved_by, ...orgUsers(p.org_id, ['supervisor'])].filter((x) => x !== req.user.id),
+    { title: `Työlupa ${p.number} kuitattu valmiiksi`, body: `${p.title} – ${req.user.name}`, link: `#/permits/${p.id}`, level: 'success' });
+  if (p.net_id && !S.releaseBlockers(p.net_id).length) {
+    const n = q.get(`SELECT * FROM net_forms WHERE id=?`, p.net_id);
+    if (['ready', 'release_requested'].includes(n.status))
+      notify(orgUsers(n.org_id, ['admin', 'supervisor', 'operator']), { title: `NET-tila ${n.number} voidaan purkaa`, body: 'Kaikki liitetyt työt on kuitattu valmiiksi.', link: `#/nets/${n.id}` });
+    netChanged(n);
+  }
+  audit(req.user, 'permit', p.id, 'complete');
+  permitChanged(p);
+  res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
+}));
+api.post('/permits/:id/cancel', wrap((req, res) => {
+  const p = loadPermit(req);
+  const own = req.user.role === 'contractor_admin' && p.contractor_id === req.user.org_id && p.status !== 'approved';
+  if (!isManager(req.user) && !own) fail('Ei oikeutta', 403);
+  if (['completed', 'cancelled', 'template'].includes(p.status)) fail('Lupa on jo suljettu');
+  q.run(`UPDATE permits SET status='cancelled' WHERE id=?`, p.id);
+  audit(req.user, 'permit', p.id, 'cancel');
+  permitChanged(p);
+  if (p.net_id) netChanged(q.get(`SELECT * FROM net_forms WHERE id=?`, p.net_id));
+  res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
+}));
+api.post('/permits/:id/extend', need(isManager), wrap((req, res) => {
+  const p = loadPermit(req);
+  if (p.status !== 'approved') fail('Vain voimassa olevaa lupaa voi jatkaa');
+  const to = req.body.valid_to;
+  if (!to || to <= p.valid_to) fail('Uuden päättymisajan on oltava nykyistä myöhäisempi');
+  const missing = S.workersMissingSitePermit({ ...p, valid_to: to }, q.all(`SELECT user_id FROM permit_workers WHERE permit_id=?`, p.id).map((r) => r.user_id));
+  if (missing.length) throw new RuleError('Lupaa ei voi jatkaa', [`Työmaalupa ei kata jatkoaikaa: ${missing.join(', ')}`]);
+  q.run(`UPDATE permits SET valid_to=?, warned_expiring=0, warned_expired=0 WHERE id=?`, to, p.id);
+  audit(req.user, 'permit', p.id, 'extend', { from: p.valid_to, to });
+  permitChanged(p);
+  res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
+}));
+api.post('/permits/:id/save-template', need(isManager), wrap((req, res) => {
+  const p = loadPermit(req);
+  const cols = PERMIT_FIELDS.filter((k) => !['valid_from', 'valid_to', 'net_id', 'template_name'].includes(k));
+  const r = q.run(`INSERT INTO permits (org_id,status,template_name,created_by,${cols.join(',')}) VALUES (?,?,?,?,${cols.map(() => '?').join(',')})`,
+    p.org_id, 'template', req.body.name || p.title, req.user.id, ...cols.map((k) => p[k]));
+  res.json({ id: r.lastInsertRowid });
+}));
+api.delete('/permits/:id', need(isManager), wrap((req, res) => {
+  const p = loadPermit(req);
+  if (p.status !== 'template') fail('Vain pohjan voi poistaa. Peru työlupa sen sijaan.');
+  q.run(`DELETE FROM permits WHERE id=?`, p.id);
+  res.json({ ok: true });
+}));
+
+// ---------- Työmaaluvat ----------
+api.get('/site-permits', wrap((req, res) => {
+  const u = req.user;
+  const where = isCustomer(u) ? 's.customer_id=?' : u.role === 'contractor_admin' ? 's.contractor_id=?' : 's.worker_id=?';
+  const rows = q.all(`SELECT s.*, w.name worker_name, w.email worker_email, c.name customer_name, k.name contractor_name, d.name decided_by_name
+      FROM site_permits s JOIN users w ON w.id=s.worker_id JOIN orgs c ON c.id=s.customer_id JOIN orgs k ON k.id=s.contractor_id
+      LEFT JOIN users d ON d.id=s.decided_by WHERE ${where} ORDER BY CASE s.status WHEN 'pending' THEN 0 ELSE 1 END, s.valid_to DESC`,
+  isCustomer(u) ? u.org_id : u.role === 'contractor_admin' ? u.org_id : u.id);
+  res.json(rows);
+}));
+api.post('/site-permits', need((u) => u.role === 'contractor_admin'), wrap((req, res) => {
+  const { customer_id, worker_ids, valid_from, valid_to, induction_date, card_info, notes } = req.body;
+  if (!q.get(`SELECT 1 FROM org_links WHERE customer_id=? AND contractor_id=?`, customer_id, req.user.org_id)) fail('Valitse tilaaja');
+  if (!valid_from || !valid_to || valid_to <= valid_from) fail('Tarkista voimassaoloaika');
+  const ids = Array.isArray(worker_ids) ? worker_ids : [worker_ids];
+  if (!ids.filter(Boolean).length) fail('Valitse vähintään yksi työntekijä');
+  for (const wid of ids) {
+    if (!q.get(`SELECT id FROM users WHERE id=? AND org_id=?`, wid, req.user.org_id)) fail('Työntekijä ei kuulu yritykseesi');
+    q.run(`INSERT INTO site_permits (customer_id,contractor_id,worker_id,valid_from,valid_to,induction_date,card_info,notes,applied_by) VALUES (?,?,?,?,?,?,?,?,?)`,
+      customer_id, req.user.org_id, wid, valid_from, valid_to, induction_date || null, card_info || null, notes || null, req.user.id);
+  }
+  notify(orgUsers(customer_id, ['admin', 'supervisor']), { title: 'Uusi työmaalupahakemus', body: `${q.get(`SELECT name FROM orgs WHERE id=?`, req.user.org_id).name}: ${ids.length} henkilöä`, link: '#/site-permits' });
+  emit([customer_id, req.user.org_id], { type: 'site_permit' });
+  res.json({ ok: true });
+}));
+api.post('/site-permits/:id/:action', need(isManager), wrap((req, res) => {
+  if (!['approve', 'reject', 'revoke'].includes(req.params.action)) fail('Tuntematon toimenpide', 404);
+  const s = q.get(`SELECT * FROM site_permits WHERE id=? AND customer_id=?`, req.params.id, req.user.org_id);
+  if (!s) fail('Hakemusta ei löytynyt', 404);
+  const status = { approve: 'approved', reject: 'rejected', revoke: 'revoked' }[req.params.action];
+  if (req.params.action !== 'revoke' && s.status !== 'pending') fail('Hakemus on jo käsitelty');
+  q.run(`UPDATE site_permits SET status=?, decided_by=?, decided_at=?, notes=COALESCE(?,notes) WHERE id=?`, status, req.user.id, nowIso(), req.body.notes || null, s.id);
+  const label = { approved: 'hyväksytty', rejected: 'hylätty', revoked: 'peruttu' }[status];
+  notify([s.worker_id, s.applied_by], { title: `Työmaalupa ${label}`, body: q.get(`SELECT name FROM orgs WHERE id=?`, s.customer_id).name, link: '#/site-permits', level: status === 'approved' ? 'success' : 'warning' });
+  audit(req.user, 'site_permit', s.id, status);
+  emit([s.customer_id, s.contractor_id], { type: 'site_permit' });
+  res.json({ ok: true });
+}));
+
+// ---------- Työtunnit ----------
+api.get('/hours', wrap((req, res) => {
+  const u = req.user, where = [], p = [];
+  if (isCustomer(u)) { where.push('h.customer_id=?'); p.push(u.org_id); }
+  else if (u.role === 'contractor_admin') { where.push('h.contractor_id=?'); p.push(u.org_id); }
+  else { where.push('h.worker_id=?'); p.push(u.id); }
+  if (req.query.work_number) { where.push('h.work_number=?'); p.push(req.query.work_number); }
+  if (req.query.status) { where.push('h.status=?'); p.push(req.query.status); }
+  if (req.query.warnings) where.push('h.warning IS NOT NULL');
+  res.json(q.all(`SELECT h.*, w.name worker_name, c.name customer_name, k.name contractor_name, pr.number permit_number
+      FROM hour_entries h JOIN users w ON w.id=h.worker_id JOIN orgs c ON c.id=h.customer_id JOIN orgs k ON k.id=h.contractor_id
+      LEFT JOIN permits pr ON pr.id=h.permit_id WHERE ${where.join(' AND ')} ORDER BY h.start_at DESC LIMIT 1000`, ...p));
+}));
+api.get('/hours/summary', need(isCustomer), (req, res) => {
+  res.json(q.all(`SELECT h.work_number, COUNT(*) entries,
+      SUM(CASE WHEN h.status='approved' THEN h.hours ELSE 0 END) approved_hours,
+      SUM(CASE WHEN h.status='submitted' THEN h.hours ELSE 0 END) pending_hours,
+      SUM(CASE WHEN h.warning IS NOT NULL AND h.status!='rejected' THEN 1 ELSE 0 END) warnings,
+      GROUP_CONCAT(DISTINCT k.name) contractors,
+      (SELECT title FROM permits WHERE org_id=h.customer_id AND work_number=h.work_number ORDER BY id DESC LIMIT 1) title
+      FROM hour_entries h JOIN orgs k ON k.id=h.contractor_id WHERE h.customer_id=? AND h.status!='rejected'
+      GROUP BY h.work_number ORDER BY h.work_number`, req.user.org_id));
+});
+api.post('/hours', need((u) => u.role === 'contractor_admin' || u.role === 'worker'), wrap((req, res) => {
+  const u = req.user;
+  const { customer_id, work_number, start_at, end_at, description, permit_id } = req.body;
+  const worker_id = u.role === 'worker' ? u.id : parseInt(req.body.worker_id, 10);
+  if (!q.get(`SELECT 1 FROM org_links WHERE customer_id=? AND contractor_id=?`, customer_id, u.org_id)) fail('Valitse tilaaja');
+  if (!q.get(`SELECT id FROM users WHERE id=? AND org_id=?`, worker_id, u.org_id)) fail('Valitse työntekijä');
+  if (!work_number) fail('Työnumero vaaditaan');
+  if (!start_at || !end_at || end_at <= start_at) fail('Tarkista alku- ja loppuaika');
+  const hours = Math.round(((new Date(end_at) - new Date(start_at)) / 3600000) * 100) / 100;
+  if (hours > 24) fail('Yksi kirjaus voi olla enintään 24 h');
+  const entry = { customer_id, worker_id, work_number: String(work_number).trim(), start_at, end_at };
+  const warning = S.hourWarning(entry);
+  const r = q.run(`INSERT INTO hour_entries (customer_id,contractor_id,worker_id,work_number,permit_id,start_at,end_at,hours,description,warning,entered_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    customer_id, u.org_id, worker_id, entry.work_number, permit_id || null, start_at, end_at, hours, description || null, warning, u.id);
+  if (warning) notify(orgUsers(customer_id, ['admin', 'supervisor']), { title: `Tuntivaroitus: työnumero ${entry.work_number}`, body: `${q.get(`SELECT name FROM users WHERE id=?`, worker_id).name}: ${warning}`, link: '#/hours', level: 'warning', push: false });
+  emit([customer_id, u.org_id], { type: 'hours' });
+  res.json({ id: r.lastInsertRowid, hours, warning });
+}));
+api.post('/hours/:id/:action', need(isManager), wrap((req, res) => {
+  if (!['approve', 'reject'].includes(req.params.action)) fail('Tuntematon toimenpide', 404);
+  const h = q.get(`SELECT * FROM hour_entries WHERE id=? AND customer_id=?`, req.params.id, req.user.org_id);
+  if (!h) fail('Kirjausta ei löytynyt', 404);
+  const status = req.params.action === 'approve' ? 'approved' : 'rejected';
+  q.run(`UPDATE hour_entries SET status=?, decided_by=?, decided_at=? WHERE id=?`, status, req.user.id, nowIso(), h.id);
+  emit([h.customer_id, h.contractor_id], { type: 'hours' });
+  res.json({ ok: true });
+}));
+api.delete('/hours/:id', wrap((req, res) => {
+  const h = q.get(`SELECT * FROM hour_entries WHERE id=?`, req.params.id);
+  const own = h && h.status === 'submitted' && (h.entered_by === req.user.id || (req.user.role === 'contractor_admin' && h.contractor_id === req.user.org_id));
+  if (!own) fail('Kirjausta ei voi poistaa', 403);
+  q.run(`DELETE FROM hour_entries WHERE id=?`, h.id);
+  res.json({ ok: true });
+}));
+
+// ---------- Ilmoitukset ja push ----------
+api.get('/notifications', (req, res) => {
+  res.json(q.all(`SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 100`, req.user.id));
+});
+api.post('/notifications/read', (req, res) => {
+  q.run(`UPDATE notifications SET read=1 WHERE user_id=?`, req.user.id);
+  res.json({ ok: true });
+});
+api.post('/push/subscribe', wrap((req, res) => {
+  const sub = req.body;
+  if (!sub?.endpoint) fail('Virheellinen tilaus');
+  q.run(`INSERT INTO push_subs (endpoint,user_id,data) VALUES (?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id, data=excluded.data`,
+    sub.endpoint, req.user.id, JSON.stringify(sub));
+  res.json({ ok: true });
+}));
+api.post('/push/test', (req, res) => {
+  notify([req.user.id], { title: 'Testi-ilmoitus', body: 'Push-ilmoitukset toimivat.', link: '#/' });
+  res.json({ ok: true });
+});
+
+// ---------- Reaaliaikaiset tapahtumat (SSE) ----------
+api.get('/events', (req, res) => {
+  S.openStream(res);
+  const orgIds = new Set([req.user.org_id, ...linkedCustomerIds(req.user)]);
+  S.addClient({ res, userId: req.user.id, orgIds });
+});
+
+// ---------- Etusivun yhteenveto ----------
+api.get('/dashboard', (req, res) => {
+  const u = req.user;
+  const permitScope = isCustomer(u) ? ['org_id=?', u.org_id] : u.role === 'contractor_admin' ? ['contractor_id=?', u.org_id]
+    : ['id IN (SELECT permit_id FROM permit_workers WHERE user_id=?)', u.id];
+  const c = (status) => q.get(`SELECT COUNT(*) n FROM permits WHERE ${permitScope[0]} AND status=?`, permitScope[1], status).n;
+  const soon = new Date(Date.now() + S.orgSettings(isCustomer(u) ? u.org_id : 0).expiryWarnMinutes * 60000).toISOString();
+  const out = {
+    approved: c('approved'), waiting_net: c('waiting_net'), draft: c('draft'),
+    expiring: q.all(`SELECT id,number,title,valid_to FROM permits WHERE ${permitScope[0]} AND status='approved' AND valid_to<=? ORDER BY valid_to`, permitScope[1], soon),
+  };
+  if (isCustomer(u)) {
+    out.nets = q.all(`SELECT status, COUNT(*) n FROM net_forms WHERE org_id=? AND status NOT IN ('template','released') GROUP BY status`, u.org_id);
+    out.site_pending = q.get(`SELECT COUNT(*) n FROM site_permits WHERE customer_id=? AND status='pending'`, u.org_id).n;
+    out.hours_pending = q.get(`SELECT COUNT(*) n FROM hour_entries WHERE customer_id=? AND status='submitted'`, u.org_id).n;
+    out.hour_warnings = q.get(`SELECT COUNT(*) n FROM hour_entries WHERE customer_id=? AND warning IS NOT NULL AND status='submitted'`, u.org_id).n;
+  }
+  res.json(out);
+});
+
+// ======================= Valvomonäyttö (TV / PC) – ei kirjautumista, salainen tunniste =======================
+function boardData(org) {
+  const s = S.orgSettings(org.id);
+  const soon = new Date(Date.now() + s.expiryWarnMinutes * 60000).toISOString();
+  const now = nowIso();
+  const permits = q.all(`SELECT p.id,p.number,p.type,p.title,p.location,p.valid_from,p.valid_to,p.status,p.requires_net,
+      pl.name plant_name, o.name contractor_name, n.number net_number, n.status net_status, e.position eq_position,
+      (SELECT GROUP_CONCAT(u.name, ', ') FROM permit_workers w JOIN users u ON u.id=w.user_id WHERE w.permit_id=p.id) workers
+      FROM permits p LEFT JOIN plants pl ON pl.id=p.plant_id LEFT JOIN orgs o ON o.id=p.contractor_id
+      LEFT JOIN net_forms n ON n.id=p.net_id LEFT JOIN equipment e ON e.id=p.equipment_id
+      WHERE p.org_id=? AND p.status IN ('approved','waiting_net') ORDER BY p.status, p.valid_to`, org.id)
+    .map((p) => ({ ...p, expired: p.status === 'approved' && p.valid_to < now, expiring: p.status === 'approved' && p.valid_to >= now && p.valid_to <= soon }));
+  const nets = q.all(`SELECT n.id,n.number,n.title,n.status,pl.name plant_name,
+      (SELECT COUNT(*) FROM net_points WHERE net_id=n.id) total,
+      (SELECT COUNT(*) FROM net_points WHERE net_id=n.id AND status IN ('isolated','verified')) locked
+      FROM net_forms n LEFT JOIN plants pl ON pl.id=n.plant_id WHERE n.org_id=? AND n.status IN ('isolating','ready','release_requested','releasing') ORDER BY n.number`, org.id);
+  return { org: org.name, generated_at: now, permits, nets };
+}
+const boardOrg = (token) => token && q.get(`SELECT id,name FROM orgs WHERE display_token=? AND kind='customer'`, token);
+app.get('/api/board/:token', (req, res) => {
+  const org = boardOrg(req.params.token);
+  if (!org) return bad(res, 'Tuntematon näyttö', 404);
+  res.json(boardData(org));
+});
+app.get('/api/board/:token/events', (req, res) => {
+  const org = boardOrg(req.params.token);
+  if (!org) return bad(res, 'Tuntematon näyttö', 404);
+  S.openStream(res);
+  S.addClient({ res, userId: null, orgIds: new Set([org.id]) });
+});
+
+// Terveystarkistus (Cloud Run / valvonta)
+app.get('/api/health', (req, res) => res.json({ ok: true, time: nowIso() }));
+
+// Ajastettu valvonta ulkoisesta ajastimesta (Cloud Scheduler). Cloud Run ei aja
+// taustatöitä, kun pyyntöjä ei ole, joten vanhenemisvaroitukset ajetaan tällä.
+app.post('/api/cron/tick', (req, res) => {
+  const secret = process.env.CRON_SECRET;
+  const given = String(req.headers['x-cron-secret'] || '');
+  if (!secret || given.length !== secret.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(secret)))
+    return bad(res, 'Ei oikeutta', 403);
+  try { S.checkExpiries(); res.json({ ok: true }); } catch (e) { handleErr(e, res); }
+});
+
+app.use('/api', api);
+
+// Ajastettu valvonta minuutin välein
+setInterval(() => { try { S.checkExpiries(); } catch (e) { console.error(e); } }, 60000).unref();
+setTimeout(() => S.checkExpiries(), 3000).unref();
+
+if (require.main === module) {
+  const port = process.env.PORT || 3000;
+  let server = app;
+  if (BASE_PATH) {
+    server = express();
+    server.get('/', (req, res) => res.redirect(BASE_PATH + '/'));
+    server.use((req, res, next) => (req.path === BASE_PATH ? res.redirect(301, BASE_PATH + '/') : next()));
+    server.use(BASE_PATH, app);
+  }
+  server.listen(port, () => console.log(`TYÖLUPA käynnissä: http://localhost:${port}${BASE_PATH}/`));
+}
+module.exports = app;

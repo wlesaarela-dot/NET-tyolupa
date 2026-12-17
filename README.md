@@ -1,0 +1,77 @@
+# TYÖLUPA – työlupa-, NET- ja työmaalupajärjestelmä
+
+Selainpohjainen sovellus (PWA) työlupien, nollaenergiatilojen (NET), työmaalupien ja urakoitsijoiden työtuntien hallintaan.
+
+## Käynnistys
+
+Vaatii Node.js 22.5 tai uudemman.
+
+```bash
+npm install
+npm run seed     # valinnainen: esimerkkiaineisto, salasana kaikille demo1234
+npm start        # http://localhost:3000
+npm test         # sääntöjen päästä päähän -testit
+```
+
+Esimerkkitunnukset (`npm run seed`):
+
+| Rooli | Sähköposti |
+|---|---|
+| Tilaajan pääkäyttäjä | admin@demo.fi |
+| Työnjohtaja | tj@demo.fi |
+| Valvomo / kenttäpääte | valvomo@demo.fi |
+| Urakoitsijan pääkäyttäjä | urakoitsija@demo.fi |
+| Työntekijä | matti@demo.fi |
+
+Valvomonäyttö: `/board.html?t=demo-naytto`
+
+## Toiminnot
+
+- **Tunnukset ja roolit**: tilaaja (pääkäyttäjä, työnjohtaja, valvomo/kenttä), urakoitsija (pääkäyttäjä, työntekijä). Tilaaja ja urakoitsija rekisteröityvät itse. Urakoitsija liittyy tilaajaan tämän liittymiskoodilla. Urakoitsija lisää työntekijän henkilöstöönsä, ja työntekijä luo tunnuksen itse yrityskoodilla.
+- **Laitokset ja konekanta**: laitokset, laitepositiot (hierarkia, energialähteet), laitekuvat. Tiedostokansiot (esim. PI-kaaviot) laitoksittain.
+- **Työluvat**: yleinen työ, tulityö, säiliötyö ja kaivuutyö, kullekin oma tarkistuslista. Työnumero tuntiseurantaa varten.
+- **NET-kaavakkeet**: erotuskohdat (mitä lukitaan, energiamuoto, erotustapa, lukon nro), PI-kaavioiden liittäminen. Kenttäpäätteellä kohdat lukitaan ja nollaenergia varmistetaan, ja muutokset näkyvät kaikille reaaliajassa.
+- **Säännöt (palvelin valvoo)**:
+  - Jos työluvassa on valittu "NET-tila vaaditaan", lupa jää tilaan *Odottaa NET-tilaa*, eikä sitä voi myöntää ennen kuin NET on merkitty valmiiksi.
+  - NET-tilan voi merkitä valmiiksi vasta, kun kaikki kohdat on lukittu ja varmistettu.
+  - NET-tilan lukituksia ei voi poistaa ennen kuin kaikki siihen liitetyt työluvat on kuitattu valmiiksi (tai peruttu).
+  - Työlupaa ei voi myöntää urakoitsijan henkilölle ilman voimassa olevaa työmaalupaa koko luvan ajalle. Vaatimuksen voi kytkeä pois asetuksista.
+  - Vanhenevista ja vanhentuneista, kuittaamattomista luvista lähtee ilmoitus (varoitusaika asetuksissa).
+  - Tuntikirjauksesta tulee varoitus, jos työntekijällä ei ollut työnumerolle voimassa olevaa työlupaa koko ajalle.
+- **Purkuilmoitus**: tilaaja voi lähettää NET-tilan purkuilmoituksen, joka menee push-ilmoituksena luvan työntekijöille ja urakoitsijalle.
+- **Työmaaluvat**: urakoitsija hakee, tilaaja hyväksyy, hylkää tai perua.
+- **Työtunnit**: toimittaja syöttää, tilaaja kuittaa. Tilaaja näkee työnumeroille kertyneet tunnit.
+- **Pohjat**: toistuvan työn työlupa tai NET-kaavake tallennetaan pohjaksi ja käytetään uudelleen.
+- **Valvomonäyttö**: TV- tai PC-näytölle voimassa olevat työt ja NET-tilat, päivittyy reaaliajassa ilman kirjautumista (salainen osoite, uusittavissa asetuksista).
+- **Tumma teema** oletuksena, vaalea kytkimellä. Mobiili- ja tablettinäkymät, PWA-asennus kotivalikkoon.
+
+## Tuotantokäyttö
+
+- PWA ja push-ilmoitukset vaativat **HTTPS**-yhteyden. Aja sovellus esim. käänteisvälityspalvelimen (Caddy, nginx) takana.
+- Tiedot ja ladatut tiedostot tallentuvat hakemistoon `DATA_DIR` (oletus `./data`): SQLite-tietokanta ja `uploads/`. Varmuuskopioi tämä hakemisto.
+- Docker: `docker build -t tyolupa . && docker run -p 8080:8080 -v tyolupa-data:/data tyolupa`
+- Firebase Hosting + Cloud Run: katso **[JULKAISU.md](JULKAISU.md)**.
+
+Ympäristömuuttujat:
+
+| Muuttuja | Kuvaus |
+|---|---|
+| `PORT` | Portti (oletus 3000) |
+| `DATA_DIR` | Tietokannan ja tiedostojen hakemisto |
+| `NODE_ENV=production` | Evästeet vain HTTPS:llä |
+| `VAPID_PUBLIC`, `VAPID_PRIVATE`, `VAPID_SUBJECT` | Push-avaimet (luodaan automaattisesti, jos puuttuvat) |
+| `MAX_UPLOAD_MB` | Tiedoston enimmäiskoko (oletus 25) |
+| `SESSION_COOKIE` | Istuntoevästeen nimi (oletus `__session`, Firebase Hostingin vaatima) |
+| `SSE_MAX_SECONDS` | Reaaliaikavirran enimmäiskesto sekunteina (0 = rajaton, Cloud Runissa 50) |
+| `CRON_SECRET` | Avain ajastimen kutsulle `POST /api/cron/tick` |
+| `LITESTREAM_REPLICA_URL` tai `GCS_BUCKET` | Tietokannan jatkuva varmuuskopio (kontissa) |
+
+## Rakenne
+
+```
+server/db.js        tietokantataulut
+server/services.js  säännöt, ilmoitukset, push, reaaliaikaiset tapahtumat
+server/index.js     REST-rajapinta ja valvomonäytön rajapinta
+public/             selainsovellus (app.js), valvomonäyttö (board.html), service worker
+test/               testit
+```

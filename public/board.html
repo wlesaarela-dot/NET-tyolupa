@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="fi" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voimassa olevat työt – TYÖLUPA</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="styles.css">
+<style>
+  body { font-size: 1.15rem; }
+  .bwrap { padding: 1.2rem 1.6rem; }
+  .bhead { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+  .bhead h1 { margin: 0; flex: 1; font-size: 2rem; }
+  .clock { font-size: 2.2rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .bgrid { display: grid; grid-template-columns: 3fr 1.2fr; gap: 1.4rem; }
+  @media (max-width: 1100px) { .bgrid { grid-template-columns: 1fr; } }
+  .bcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: .9rem; }
+  .bc { background: var(--panel); border: 1px solid var(--border); border-left: 8px solid var(--ok); border-radius: 12px; padding: .9rem 1.1rem; }
+  .bc.waiting { border-left-color: var(--violet); }
+  .bc.expiring { border-left-color: var(--warn); }
+  .bc.expired { border-left-color: var(--danger); animation: blink 1.6s infinite; }
+  @keyframes blink { 50% { background: color-mix(in srgb, var(--danger) 18%, var(--panel)); } }
+  .bc .t { font-weight: 700; font-size: 1.25rem; }
+  .bc .m { color: var(--muted); font-size: 1rem; }
+  .nc { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: .8rem 1rem; margin-bottom: .7rem; }
+  .big { font-size: 1.4rem; font-weight: 800; }
+  .conn { width: 12px; height: 12px; border-radius: 50%; background: var(--danger); display: inline-block; }
+  .conn.on { background: var(--ok); }
+</style>
+</head>
+<body>
+<div class="bwrap">
+  <div class="bhead"><img src="icon.svg" width="44" alt=""><h1 id="org">Voimassa olevat työt</h1><span class="conn" id="conn" title="Yhteys"></span><span class="clock" id="clock"></span></div>
+  <div id="summary" class="grid cols-4" style="margin-bottom:1.2rem"></div>
+  <div class="bgrid">
+    <div><h2>Työluvat</h2><div class="bcards" id="permits"></div></div>
+    <div><h2>NET-tilat</h2><div id="nets"></div></div>
+  </div>
+</div>
+<script>
+const TYPES = { general: '🛠 Yleinen', hot: '🔥 Tulityö', tank: '🛢 Säiliötyö', excavation: '⛏ Kaivuutyö' };
+const NETS = { isolating: ['Lukitus käynnissä', 'warn'], ready: ['NET-tila voimassa', 'ok'], release_requested: ['Purkuilmoitus', 'danger'], releasing: ['Purku käynnissä', 'danger'] };
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const t = (iso) => iso ? new Date(iso).toLocaleString('fi-FI', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–';
+const token = new URLSearchParams(location.search).get('t');
+if (localStorage.getItem('theme') === 'light') document.documentElement.dataset.theme = 'light';
+
+async function load() {
+  const r = await fetch(`api/board/${encodeURIComponent(token)}`);
+  if (!r.ok) { document.body.innerHTML = '<h1 style="padding:2rem">Tuntematon näyttö. Tarkista osoite.</h1>'; return; }
+  const d = await r.json();
+  document.getElementById('org').textContent = `${d.org} – voimassa olevat työt`;
+  const active = d.permits.filter((p) => p.status === 'approved');
+  const expired = active.filter((p) => p.expired).length, expiring = active.filter((p) => p.expiring).length;
+  document.getElementById('summary').innerHTML = `
+    <div class="stat ok"><div class="n">${active.length}</div><div class="l">Voimassa olevat työluvat</div></div>
+    <div class="stat ${expiring ? 'warn' : ''}"><div class="n">${expiring}</div><div class="l">Vanhenee pian</div></div>
+    <div class="stat ${expired ? 'danger' : ''}"><div class="n">${expired}</div><div class="l">Vanhentunut, ei kuitattu</div></div>
+    <div class="stat"><div class="n">${d.nets.length}</div><div class="l">Avoimet NET-tilat</div></div>`;
+  document.getElementById('permits').innerHTML = d.permits.map((p) => {
+    const cls = p.status === 'waiting_net' ? 'waiting' : p.expired ? 'expired' : p.expiring ? 'expiring' : '';
+    return `<div class="bc ${cls}">
+      <div class="m">${TYPES[p.type]} · ${esc(p.number)}${p.eq_position ? ' · ' + esc(p.eq_position) : ''}</div>
+      <div class="t">${esc(p.title)}</div>
+      <div class="m">${esc(p.plant_name || '')}${p.location ? ' · ' + esc(p.location) : ''}</div>
+      <div>👷 ${esc(p.workers || '–')}${p.contractor_name ? ` <span class="m">(${esc(p.contractor_name)})</span>` : ''}</div>
+      <div>${p.status === 'waiting_net' ? '<span class="tag violet">Odottaa NET-tilaa</span>' : `⏱ ${t(p.valid_from)} – <b>${t(p.valid_to)}</b>`}
+        ${p.expired ? ' <span class="tag solid danger">VANHENTUNUT</span>' : p.expiring ? ' <span class="tag warn">Vanhenee pian</span>' : ''}
+        ${p.net_number ? ` <span class="tag ${NETS[p.net_status]?.[1] || 'muted'}">🔒 ${esc(p.net_number)}</span>` : ''}</div>
+    </div>`;
+  }).join('') || '<p class="muted">Ei voimassa olevia töitä.</p>';
+  document.getElementById('nets').innerHTML = d.nets.map((n) => `<div class="nc">
+      <div class="m muted">${esc(n.number)} · ${esc(n.plant_name || '')}</div><div style="font-weight:700">${esc(n.title)}</div>
+      <div><span class="tag ${NETS[n.status][1]}">${NETS[n.status][0]}</span> <span class="big">${n.locked}/${n.total}</span> <span class="muted">lukittu</span></div></div>`).join('') || '<p class="muted">Ei avoimia NET-tiloja.</p>';
+}
+function clock() { document.getElementById('clock').textContent = new Date().toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' }); }
+let timer;
+function connect() {
+  const es = new EventSource(`api/board/${encodeURIComponent(token)}/events`);
+  let opened = false;
+  es.onopen = () => { document.getElementById('conn').classList.add('on'); if (opened) load(); opened = true; };
+  es.onerror = () => document.getElementById('conn').classList.remove('on');
+  es.onmessage = () => { clearTimeout(timer); timer = setTimeout(load, 300); };
+}
+clock(); setInterval(clock, 10000);
+load(); connect();
+setInterval(load, 60000); // vanhenemistilat päivittyvät myös ilman tapahtumia
+</script>
+</body>
+</html>
