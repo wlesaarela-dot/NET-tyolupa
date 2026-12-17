@@ -958,6 +958,8 @@ async function shrinkImage(file, max = 1920) {
 // Web NFC (NDEFReader) toimii vain Android-laitteen Chromessa HTTPS-yhteydellä. Muualla lukon numero syötetään käsin.
 const NFC_SUPPORTED = 'NDEFReader' in window;
 const NFC_LIMIT = 'NFC-luku toimii Android-puhelimen tai -tabletin Chrome-selaimessa. iPhonessa, iPadissa ja tietokoneella syötä lukon numero käsin.';
+// Tabletilla lukon tunnus isona merkkinä, jotta sen erottaa lukosta yhdellä silmäyksellä
+const lockChip = (p, big) => (p.lock_no ? ` <span class="lockid${big ? ' big' : ''}" title="Lukon tunnus${p.lock_source === 'nfc' ? ', luettu NFC-tagista' : ''}"><span class="lk">Lukko</span>${esc(p.lock_no)}${p.lock_source === 'nfc' ? ' <span aria-hidden="true">📶</span>' : ''}</span>` : '');
 const lockLabel = (p) => (p.lock_no ? ` · lukko <b>${esc(p.lock_no)}</b>${p.lock_source === 'nfc' ? ' <span title="Luettu NFC-tagista">📶</span>' : ''}` : '');
 function ndefText(message) {
   for (const r of message?.records || []) {
@@ -1092,7 +1094,7 @@ async function viewFieldNet(id, _, soft) {
         <dl class="kv fs-kv">
           ${p.eq_position ? `<dt>Positio</dt><dd><span class="mono">${esc(p.eq_position)}</span> ${esc(p.eq_name)}</dd>` : ''}
           <dt>Energia</dt><dd>${esc(p.energy_type)}</dd>${kindOf(p) && !kindOf(p).free ? '' : `<dt>Erotustapa</dt><dd>${esc(p.method)}</dd>`}
-          ${p.lock_no && rel ? `<dt>Lukko</dt><dd><b>${esc(p.lock_no)}</b>${p.lock_source === 'nfc' ? ' 📶' : ''}</dd>` : ''}
+          ${p.lock_no && rel ? `<dt>Lukko</dt><dd>${lockChip(p, true)}</dd>` : ''}
           ${p.note ? `<dt>Huomio</dt><dd>${esc(p.note)}</dd>` : ''}
         </dl>
         ${rel ? `<button type="button" class="btn big danger solid wide" id="doRemove" ${blocked ? 'disabled' : ''}>🔓 Poista lukitus</button>` : `
@@ -1111,7 +1113,7 @@ async function viewFieldNet(id, _, soft) {
     }
     if (isDone(p)) {
       const who = rel ? `🔓 ${esc(p.removed_by_name || '')} ${fmt(p.removed_at)}` : `✔ ${esc(p.verified_by_name || p.isolated_by_name || '')} ${fmt(p.verified_at || p.isolated_at)}`;
-      return `<div class="fstep done"><span class="fs-no">✔</span><div style="flex:1"><div><b>${no}.</b> ${esc(p.point)}${lockLabel(p)}</div>
+      return `<div class="fstep done"><span class="fs-no">✔</span><div style="flex:1"><div><b>${no}.</b> ${esc(p.point)}${lockChip(p)}</div>
         <div class="small muted">${who} ${p.photo_skipped ? tag('ilman kuvaa', 'danger') : ''}</div>
         ${p.photos.length ? `<div class="thumbs">${p.photos.map((f) => `<a href="api/files/${f.id}/raw" target="_blank" rel="noopener"><img src="api/files/${f.id}/raw" loading="lazy" alt=""></a>`).join('')}</div>` : ''}</div>
         ${!rel && n.status === 'isolating' && (steps.indexOf(p) + 1 === steps.length ? !cur : steps[steps.indexOf(p) + 1] === cur) ? `<button class="btn small ghost" data-undo="${p.id}">Peru</button>` : ''}</div>`;
