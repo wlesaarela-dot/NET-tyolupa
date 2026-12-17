@@ -1,0 +1,31 @@
+# LOCKOUT (ent. TYÖLUPA)
+
+Työlupa- ja NET-työkalu (NET = nollaenergiatila). Käyttöliittymä on suomeksi. Yleiskuvaus: `README.md`, julkaisu: `JULKAISU.md`.
+
+## Komennot
+- Testit: `npm ci && npm test`
+- Selaindemo: `cd demo && npm ci && node build.mjs` → `demo/dist/index.html`
+- Julkaisu tehdään Google Cloud Shellissä: `bash deploy/deploy.sh`. Demotiedostoa ei saa viedä julkaistun sovelluksen tilalle.
+
+## Nimi
+Käyttäjälle näkyvä nimi on LOCKOUT. Tekniset tunnukset pysyvät ennallaan: Firebase-projekti `net-tyolupa`, Cloud Run -palvelu `tyolupa`, tietokanta `tyolupa.db`, salaisuudet ja ämpäri. Niiden muuttaminen katkaisisi yhteyden nykyisiin tietoihin.
+
+## Ilme
+- Värit: musta `#141415`, punainen `#DE1F1A`, valkoinen. Muuttujat ovat `public/styles.css`:n alussa.
+- `--brand` (punainen) on vain logolle. Käyttöliittymässä punainen tarkoittaa hälytystä (`--danger`): purkupyyntö, vanhentunut lupa.
+- Painikkeet ovat mustavalkoisia (`--accent`). Keltaoranssi (`--warn`) on varattu tiloille: lukittu, lukitus kesken, vanhenee pian.
+- Täytettyjen tilavärien päällä teksti on `--on-status`, ei valkoinen, jotta kontrasti riittää molemmissa teemoissa.
+- Tila kerrotaan aina myös tekstillä, ei pelkällä värillä.
+- Logo: ensimmäinen O on riippulukko ja samalla nolla; lukko ja OUT punaisella. Tiedostot: `brand/`, koodissa `LOGO` (`public/app.js`), kuvake `public/icon.svg`.
+- Slogan: "Turvallinen työ lähtee nollasta".
+
+## Tehdyt päätökset
+- Työluvan kenttä on "Työnsuorittaja" (ennen "Urakoitsija"). Käyttäjäroolit ja muut näkymät käyttävät vielä sanaa urakoitsija.
+- Erotustavoissa on "Turvakytkin".
+- Erotuskohdan nimi on valinnainen. Tyhjänä palvelin käyttää laitteen nimeä, muuten erotustapaa.
+- Luvan, NET-tilan ja laitoksen näkymissä on "← Takaisin" (`backBtn`), joka palaa sinne, mistä tultiin.
+
+## Avoimet kysymykset (kysy Villeltä, älä päätä itse)
+1. Vaihdetaanko "urakoitsija" sanaksi "työnsuorittaja" kaikkialla?
+2. Ville ehdotti sivun "Laitokset ja konekanta" nimeksi "Osastot". Ei toteutettu, koska sovelluksessa on jo erillinen osastotoiminto.
+3. Vaaditaanko erotuskohdalle aina joko laite tai nimi? Nyt molemmat voi jättää tyhjäksi, jolloin lukitsija näkee vain erotustavan.

@@ -1,4 +1,4 @@
-# TYÖLUPA – työlupa-, NET- ja työmaalupajärjestelmä
+# LOCKOUT (ent. TYÖLUPA) – työlupa-, NET- ja työmaalupajärjestelmä
 
 Selainpohjainen sovellus (PWA) työlupien, nollaenergiatilojen (NET), työmaalupien ja urakoitsijoiden työtuntien hallintaan.
 

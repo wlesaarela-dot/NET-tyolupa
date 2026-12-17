@@ -1,4 +1,4 @@
-/* TYÖLUPA – selainsovellus (SPA + PWA) */
+/* LOCKOUT – selainsovellus (SPA + PWA) */
 'use strict';
 
 // ======================= Apurit =======================
@@ -60,7 +60,7 @@ const SITE_STATUS = { pending: ['Odottaa käsittelyä', 'warn'], approved: ['Hyv
 const HOUR_STATUS = { submitted: ['Odottaa kuittausta', 'warn'], approved: ['Kuitattu', 'ok'], rejected: ['Hylätty', 'danger'] };
 const ROLES = { admin: 'Pääkäyttäjä', supervisor: 'Työnjohtaja', engineer: 'Tuotannon insinööri', operator: 'Operaattori (kenttälukitsija)', contractor_admin: 'Urakoitsijan pääkäyttäjä', worker: 'Työntekijä' };
 const ENERGY = ['Sähkö', 'Paine', 'Hydrauliikka', 'Pneumatiikka', 'Lämpö', 'Kemikaali', 'Mekaaninen / painovoima', 'Säteily', 'Muu'];
-const METHODS = ['Lukitus + jännitteettömyyden toteaminen', 'Venttiilin lukitus kiinni', 'Sokeointi / laipan irrotus', 'Paineen poisto ja toteaminen', 'Tyhjennys ja huuhtelu', 'Mekaaninen tuenta / salpaus', 'Muu'];
+const METHODS = ['Lukitus + jännitteettömyyden toteaminen', 'Turvakytkin', 'Venttiilin lukitus kiinni', 'Sokeointi / laipan irrotus', 'Paineen poisto ja toteaminen', 'Tyhjennys ja huuhtelu', 'Mekaaninen tuenta / salpaus', 'Muu'];
 const CHECKLISTS = {
   general: { risk_assessment: 'Riskinarviointi tehty', ppe: 'Suojaimet määritetty', area_marked: 'Työalue eristetty ja merkitty', control_room: 'Valvomolle ilmoitettu', tools_ok: 'Työvälineet tarkastettu' },
   hot: { fire_watch: 'Tulityövartija nimetty', extinguishers: 'Alkusammuttimet paikalla', area_cleared: 'Palava materiaali poistettu tai suojattu', gas_measured: 'Kaasumittaus tehty', fire_alarm: 'Paloilmoitin huomioitu / ohitettu', post_watch: 'Jälkivartiointi (väh. 60 min) sovittu', hot_card: 'Tekijöillä voimassa oleva tulityökortti' },
@@ -70,6 +70,7 @@ const CHECKLISTS = {
 
 // ======================= Tila =======================
 let ME = null;           // { user, org, unread, vapidKey }
+let trail = [];          // sovelluksessa kuljettu polku Takaisin-painiketta varten
 let currentRoute = null; // { live: [...], id, run }
 let es = null;
 const role = () => ME?.user.role;
@@ -102,7 +103,8 @@ function deptScope() {
 }
 
 // ======================= Teema =======================
-function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); $('meta[name=theme-color]').content = t === 'dark' ? '#1e1f21' : '#f3f5f8'; }
+const LOGO = '<svg class="lockout" viewBox="0 0 676 150" role="img" aria-label="LOCKOUT"><g fill="none" stroke-width="22"><path d="M11 50V139H66" stroke="currentColor"/><rect x="86" y="67" width="72" height="72" rx="24" stroke="var(--brand)"/><path d="M104.5 64V40a17.5 17.5 0 0 1 35 0V64" stroke="var(--brand)" stroke-width="15"/><path d="M122 91V115" stroke="var(--brand)" stroke-width="14"/><path d="M259 86V85a24 24 0 0 0 -24 -24H217a24 24 0 0 0 -24 24V115a24 24 0 0 0 24 24H235a24 24 0 0 0 24 -24V114" stroke="currentColor"/><path d="M293 50V150" stroke="currentColor"/><path d="M302 100L344 50H372L330 100L374 150H345Z" fill="currentColor" stroke="none"/><rect x="397" y="61" width="66" height="78" rx="24" stroke="var(--brand)"/><path d="M501 50V115a24 24 0 0 0 24 24H543a24 24 0 0 0 24 -24V50" stroke="var(--brand)"/><path d="M590 61H676M633 61V150" stroke="var(--brand)"/></g></svg>';
+function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); $('meta[name=theme-color]').content = t === 'dark' ? '#141415' : '#F5F5F5'; }
 const themeSwitch = () => `<label class="switch"><input type="checkbox" id="themeToggle" ${document.documentElement.dataset.theme === 'dark' ? 'checked' : ''}><span class="tr"></span><span>Tumma tila</span></label>`;
 function bindTheme(root = document) { const t = $('#themeToggle', root); if (t) t.onchange = () => setTheme(t.checked ? 'dark' : 'light'); }
 
@@ -140,7 +142,7 @@ function renderAuth(mode = 'login') {
   };
   const url = { login: 'api/auth/login', customer: 'api/register/customer', contractor: 'api/register/contractor', worker: 'api/register/worker' };
   $('#app').innerHTML = `<div class="auth-wrap"><div class="auth">
-    <div class="brand"><img src="icon.svg" alt=""><div>TYÖLUPA<small>Työluvat · NET · työmaaluvat</small></div></div>
+    <div class="brand"><div>${LOGO}<small>Turvallinen työ lähtee nollasta</small></div></div>
     <div class="panel">
       <div class="tabs">${[['login', 'Kirjaudu'], ['customer', 'Uusi tilaaja'], ['contractor', 'Uusi urakoitsija'], ['worker', 'Työntekijä']].map(([k, l]) => `<button data-mode="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
       ${forms[mode]}
@@ -162,7 +164,7 @@ function renderDevCode() {
   if (es) { es.close(); es = null; }
   $('#devSwitch')?.remove();
   $('#app').innerHTML = `<div class="auth-wrap"><div class="auth">
-    <div class="brand"><img src="icon.svg" alt=""><div>TYÖLUPA<small>Kehitysversio</small></div></div>
+    <div class="brand"><div>${LOGO}<small>Kehitysversio</small></div></div>
     <div class="panel"><form id="f"><div class="field"><label>Kehitystiimin pääsykoodi</label><input name="code" type="password" required autocomplete="current-password"></div>
       <button class="btn primary big" style="width:100%">Jatka</button></form></div>
     <div class="center">${themeSwitch()}</div></div></div>`;
@@ -224,11 +226,12 @@ function navItems() {
   return items;
 }
 function renderShell() {
+  trail = [];
   $('#app').innerHTML = `
-  <div class="mobile-bar noprint"><button class="btn small" id="menuBtn">☰</button><span class="title">TYÖLUPA</span><a href="#/notifications" class="btn small">🔔 <span id="unreadM"></span></a></div>
+  <div class="mobile-bar noprint"><button class="btn small" id="menuBtn">☰</button><span class="title">${LOGO}</span><a href="#/notifications" class="btn small">🔔 <span id="unreadM"></span></a></div>
   <div class="layout">
     <aside class="sidebar" id="sidebar">
-      <div class="brand"><img src="icon.svg" alt=""><div>TYÖLUPA<small>${esc(ME.org.name)}</small></div></div>
+      <div class="brand"><div>${LOGO}<small>${esc(ME.org.name)}</small></div></div>
       <nav class="nav">${navItems().map(([h, i, l, k]) => (h === 'sep' ? '<div class="sep"></div>'
         : `<a href="${h}" data-nav="${h}"><span class="ico">${i}</span>${l}${k === 'notif' ? '<span class="badge-dot" id="unread"></span>' : ''}</a>`)).join('')}</nav>
       <div class="foot">${esc(ME.user.name)}<br>${esc(ROLES[ME.user.role])}<br><br>${themeSwitch()}<br><br>${ME.dev ? '<span class="tag warn">Kehitystila</span>' : '<a href="#" id="logout">Kirjaudu ulos</a>'}</div>
@@ -278,9 +281,17 @@ function parseHash() {
   const [p, qs] = h.split('?');
   return { path: p || '/', query: Object.fromEntries(new URLSearchParams(qs || '')) };
 }
+// Takaisin sinne, mistä tultiin; lomakkeet ohitetaan. Suoraan avattu näkymä palaa luetteloonsa.
+function backBtn(fallback) {
+  const prev = trail.slice(0, -1).reverse().find((h) => !/\/(new|edit)\b/.test(h) && h !== trail[trail.length - 1]);
+  return `<a class="btn back noprint" href="${esc(prev || fallback)}">← Takaisin</a>`;
+}
 async function route(soft = false) {
   if (!ME) return;
   const { path, query } = parseHash();
+  const here = '#' + path + (location.hash.includes('?') ? '?' + location.hash.split('?')[1] : '');
+  if (trail[trail.length - 2] === here) trail.pop();
+  else if (trail[trail.length - 1] !== here) trail.push(here);
   $('#sidebar')?.classList.remove('open');
   $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === '#' + path || (path !== '/' && ('#' + path).startsWith(a.dataset.nav) && a.dataset.nav !== '#/')));
   for (const [re, fn, live] of ROUTES) {
@@ -432,7 +443,7 @@ async function viewPermitForm(id, query) {
       <div class="grid cols-3">
         <div class="field"><label>Lupatyyppi</label><select name="type" id="ptype">${Object.entries(PERMIT_TYPES).map(([k, l]) => `<option value="${k}" ${sel(k, p.type)}>${PERMIT_ICON[k]} ${l}</option>`).join('')}</select></div>
         <div class="field"><label>Työnumero</label><input name="work_number" value="${esc(p.work_number)}" placeholder="esim. WO-24017"><div class="hint">Tunnit kirjataan tälle työnumerolle</div></div>
-        ${isCustomer() ? `<div class="field"><label>Urakoitsija</label><select name="contractor_id"><option value="">– oma henkilöstö –</option>${contractors.map((c) => `<option value="${c.id}" ${sel(c.id, p.contractor_id)}>${esc(c.name)}</option>`).join('')}</select></div>` : '<div></div>'}
+        ${isCustomer() ? `<div class="field"><label>Työnsuorittaja</label><select name="contractor_id"><option value="">– oma henkilöstö –</option>${contractors.map((c) => `<option value="${c.id}" ${sel(c.id, p.contractor_id)}>${esc(c.name)}</option>`).join('')}</select></div>` : '<div></div>'}
       </div>
       <div class="field"><label>Työn otsikko</label><input name="title" required value="${esc(p.title)}"></div>
       <div class="field"><label>Työn kuvaus ja riskit</label><textarea name="description">${esc(p.description)}</textarea></div>
@@ -516,7 +527,7 @@ async function viewPermit(id, _, soft) {
   const editable = ['draft', 'waiting_net', 'template'].includes(p.status) && (isManager() || (isContractorAdmin() && p.contractor_id === ME.org.id));
   const expired = p.status === 'approved' && new Date(p.valid_to) < new Date();
   const cl = CHECKLISTS[p.type];
-  (soft ? keepScroll : main)(`<div class="topbar"><h1>${PERMIT_ICON[p.type]} ${esc(p.number || p.template_name || '')} ${esc(p.title)}</h1>${permitStatusTag(p)}</div>
+  (soft ? keepScroll : main)(`${backBtn('#/permits')}<div class="topbar"><h1>${PERMIT_ICON[p.type]} ${esc(p.number || p.template_name || '')} ${esc(p.title)}</h1>${permitStatusTag(p)}</div>
     ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä työtä ole kuitattu valmiiksi.</b> Kuittaa työ valmiiksi tai jatka voimassaoloa.</div>` : ''}
     ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkupyynnön.</b> Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.</div>` : ''}
     ${p.blockers.length ? `<div class="alert ${p.status === 'waiting_net' ? 'warn' : 'info'}"><b>${p.status === 'waiting_net' ? 'Työlupa odottaa NET-tilaa.' : 'Ennen myöntämistä:'}</b><ul>${p.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
@@ -534,7 +545,7 @@ async function viewPermit(id, _, soft) {
       <div class="panel"><h3>Tiedot</h3><dl class="kv">
         <dt>Lupatyyppi</dt><dd>${esc(PERMIT_TYPES[p.type])}</dd>
         <dt>Tilaaja</dt><dd>${esc(p.customer_name)}</dd>
-        <dt>Urakoitsija</dt><dd>${esc(p.contractor_name || 'Oma henkilöstö')}</dd>
+        <dt>Työnsuorittaja</dt><dd>${esc(p.contractor_name || 'Oma henkilöstö')}</dd>
         <dt>Työnumero</dt><dd>${esc(p.work_number || '–')}${p.work_number && (isCustomer() || isContractorAdmin()) ? ` <span class="muted small">(${fmtH(p.hours_total)} h kirjattu)</span>` : ''}</dd>
         <dt>Laitos</dt><dd>${esc(p.plant_name || '–')}</dd>${p.department_name ? `<dt>Osasto</dt><dd>${esc(p.department_name)}</dd>` : ''}
         <dt>Laite</dt><dd>${p.equipment ? `<a href="#/equipment/${p.equipment.id}">${esc(p.equipment.position)} ${esc(p.equipment.name)}</a>` : '–'}</dd>
@@ -693,7 +704,7 @@ async function viewNet(id, _, soft) {
     if (releasing && pt.status !== 'removed') return `<button class="btn big" data-act="remove" data-pid="${pt.id}" ${n.release_blockers.length ? 'disabled title="Työt on kuitattava valmiiksi ensin"' : ''}>🔓 Poista lukitus</button>`;
     return '';
   };
-  (soft ? keepScroll : main)(`<div class="topbar"><h1>🔒 ${esc(n.number || n.template_name || '')} ${esc(n.title)}</h1></div>
+  (soft ? keepScroll : main)(`${backBtn('#/nets')}<div class="topbar"><h1>🔒 ${esc(n.number || n.template_name || '')} ${esc(n.title)}</h1></div>
     <div class="net-banner ${n.status}">${esc(NET_STATUS[n.status][0])}
       <div style="flex:1"><div class="progress"><div style="width:${total ? Math.round(((n.status === 'released' || n.status === 'releasing' ? n.points.filter((p) => p.status === 'removed').length : verified) / total) * 100) : 0}%"></div></div></div>
       <span class="small">${n.status === 'releasing' || n.status === 'released' ? `${n.points.filter((p) => p.status === 'removed').length}/${total} poistettu` : `${verified}/${total} varmistettu`}</span></div>
@@ -711,7 +722,7 @@ async function viewNet(id, _, soft) {
       <button class="btn" onclick="print()">Tulosta</button>
       ${isPlanner() && ['draft', 'template'].includes(n.status) ? '<button class="btn danger" id="del">Poista</button>' : ''}
     </div>
-    <div class="grid cols-2" style="grid-template-columns: 2fr 1fr">
+    <div class="grid cols-21">
       <div>
         <h2>Erotuskohdat – lukitusjärjestys</h2>
         ${n.points.some((p) => p.manual_valve) ? `<p class="muted small">🖐 Käsiventtiileistä otetaan todistuskuva: ${n.photo_policy === 'required' ? '<b>pakollinen</b>' : '<b>vahva suositus</b>'} (pääkäyttäjän asetus).</p>` : ''}
@@ -733,7 +744,7 @@ async function viewNet(id, _, soft) {
         ${canEdit ? `<form class="panel" id="ptf" style="margin-top:1rem"><h3>Lisää erotuskohta</h3>
           <div class="grid cols-2">
             <div class="field"><label>Laite / positio</label><select name="equipment_id" id="pteq"><option value="">–</option>${eqOptions(eqs, '', (e) => `data-energy="${esc(e.energy_sources)}"`)}</select><div class="hint" id="eqhint"></div></div>
-            <div class="field"><label>Erotuskohta</label><input name="point" required placeholder="esim. Moottorilähtö M1, kytkin Q1"></div>
+            <div class="field"><label>Erotuskohta (valinnainen)</label><input name="point" placeholder="esim. Moottorilähtö M1, kytkin Q1"></div>
             <div class="field"><label>Energiamuoto</label><select name="energy_type">${ENERGY.map((x) => `<option>${x}</option>`).join('')}</select></div>
             <div class="field"><label>Erotustapa</label><select name="method" id="ptmethod">${METHODS.map((x) => `<option>${x}</option>`).join('')}</select></div>
             <div class="field"><label>Lukon numero (valinnainen)</label><input name="lock_no"></div>
@@ -1146,7 +1157,7 @@ async function viewPlant(id) {
   const p = plants.find((x) => x.id === id);
   if (!p) return main('<h1>Laitosta ei löytynyt</h1>');
   const q = sessionStorage.getItem('eqq') || '';
-  main(`<div class="topbar"><h1>🏭 ${esc(p.name)}</h1>${isAdmin() ? '<button class="btn" id="editPlant">Muokkaa</button>' : ''}</div>
+  main(`${backBtn('#/plants')}<div class="topbar"><h1>🏭 ${esc(p.name)}</h1>${isAdmin() ? '<button class="btn" id="editPlant">Muokkaa</button>' : ''}</div>
     <p class="muted">${esc(p.location || '')} ${esc(p.description || '')}</p>
     <h2>Laiterakenne (${eqs.length})</h2>
     <div class="panel"><div class="actions" style="margin-bottom:.6rem"><input id="eqfilter" placeholder="Hae positio, nimi tai tyyppi" style="max-width:320px" value="${esc(q)}">

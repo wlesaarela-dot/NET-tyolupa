@@ -1,4 +1,4 @@
-// TYÖLUPA – palvelin
+// LOCKOUT – palvelin
 const express = require('express');
 const multer = require('multer');
 const crypto = require('crypto');
@@ -770,8 +770,11 @@ api.delete('/nets/:id', need(isPlanner), wrap((req, res) => {
 api.post('/nets/:id/points', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
   if (!['draft', 'isolating', 'template'].includes(n.status)) fail('Valmiiksi merkittyyn NET-kaavakkeeseen ei voi lisätä kohtia');
-  const { point, energy_type, method, lock_no, equipment_id, note, manual_valve } = req.body;
-  if (!point || !energy_type || !method) fail('Kohta, energiamuoto ja erotustapa vaaditaan');
+  const { energy_type, method, lock_no, equipment_id, note, manual_valve } = req.body;
+  if (!energy_type || !method) fail('Energiamuoto ja erotustapa vaaditaan');
+  // Erotuskohdan nimi on valinnainen: tyhjänä käytetään laitetta, muuten erotustapaa
+  const eq = equipment_id ? q.get(`SELECT e.position, e.name FROM equipment e JOIN plants p ON p.id=e.plant_id WHERE e.id=? AND p.org_id=?`, equipment_id, req.user.org_id) : null;
+  const point = String(req.body.point || '').trim() || (eq ? `${eq.position} ${eq.name}`.trim() : method);
   const seq = (q.get(`SELECT MAX(seq) m FROM net_points WHERE net_id=?`, n.id).m || 0) + 1;
   q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,manual_valve,note) VALUES (?,?,?,?,?,?,?,?,?)`,
     n.id, seq, equipment_id || null, point, energy_type, method, lock_no || null, manual_valve ? 1 : 0, note || null);
@@ -1422,6 +1425,6 @@ if (require.main === module) {
     server.use((req, res, next) => (req.path === BASE_PATH ? res.redirect(301, BASE_PATH + '/') : next()));
     server.use(BASE_PATH, app);
   }
-  server.listen(port, () => console.log(`TYÖLUPA käynnissä: http://localhost:${port}${BASE_PATH}/`));
+  server.listen(port, () => console.log(`LOCKOUT käynnissä: http://localhost:${port}${BASE_PATH}/`));
 }
 module.exports = app;

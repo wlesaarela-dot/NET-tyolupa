@@ -55,9 +55,9 @@ const html = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#1e1f21">
-<title>TYÖLUPA-demo</title>
-<meta name="claude:search" content="Klikattava demo TYÖLUPA-sovelluksesta: teollisuuden työluvat (yleinen, tulityö, säiliö, kaivu), NET-nollaenergiatilat lukituksineen, työmaaluvat, urakoitsijoiden tuntikirjaukset ja valvomonäyttö. Sama käyttöliittymä kuin julkaistussa sovelluksessa, esimerkkidata selaimessa. Tumma teema oletuksena, vaalea kytkimellä.">
+<meta name="theme-color" content="#141415">
+<title>LOCKOUT-demo</title>
+<meta name="claude:search" content="Klikattava demo LOCKOUT-sovelluksesta: teollisuuden työluvat (yleinen, tulityö, säiliö, kaivu), NET-nollaenergiatilat lukituksineen, työmaaluvat, urakoitsijoiden tuntikirjaukset ja valvomonäyttö. Sama käyttöliittymä kuin julkaistussa sovelluksessa, esimerkkidata selaimessa. Tumma teema oletuksena, vaalea kytkimellä.">
 <link rel="icon" href="${ICON}">
 <style>${css}\n${bStyle}</style>
 <script>${safe(head)}</script>
