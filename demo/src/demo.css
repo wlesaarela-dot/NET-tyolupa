@@ -1,4 +1,4 @@
-.demo-fab { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 60; border-radius: 4px; padding: .55rem 1rem; font-weight: 700;
+.demo-fab { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 60; border-radius: 2px; padding: .55rem 1rem; font-weight: 700;
   background: var(--warn, #f5a524); color: #111; border: 0; box-shadow: 0 4px 16px rgb(0 0 0 / .35); cursor: pointer; font-size: .95rem; min-height: 40px; }
 .demo-panel { position: fixed; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom)); z-index: 61; width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 90px); overflow: auto; box-shadow: 0 10px 40px rgb(0 0 0 / .45); }
 .demo-panel .dp-head { display: flex; align-items: center; justify-content: space-between; font-size: 1.1rem; }
