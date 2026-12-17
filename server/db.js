@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT UNIQUE NOT NULL,
   name TEXT NOT NULL,
   phone TEXT,
-  role TEXT NOT NULL CHECK (role IN ('admin','supervisor','operator','contractor_admin','worker')),
+  role TEXT NOT NULL CHECK (role IN ('admin','supervisor','engineer','operator','contractor_admin','worker')),
   password_hash TEXT,           -- NULL = kutsuttu, ei vielä rekisteröitynyt
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -80,10 +80,13 @@ CREATE TABLE IF NOT EXISTS net_forms (
   org_id INTEGER NOT NULL REFERENCES orgs(id),
   plant_id INTEGER REFERENCES plants(id),
   number TEXT,
+  equipment_id INTEGER REFERENCES equipment(id) ON DELETE SET NULL, -- pääpositio (NET-kirjasto)
   title TEXT NOT NULL,
   description TEXT,
   status TEXT NOT NULL DEFAULT 'draft'
     CHECK (status IN ('draft','isolating','ready','release_requested','releasing','released','template')),
+  sent_by INTEGER REFERENCES users(id),  -- lähetetty kentälle lukittavaksi
+  sent_at TEXT,
   template_name TEXT,
   created_by INTEGER REFERENCES users(id),
   ready_by INTEGER REFERENCES users(id),
@@ -104,11 +107,20 @@ CREATE TABLE IF NOT EXISTS net_points (
   energy_type TEXT NOT NULL,     -- sähkö, paine, hydrauliikka, ...
   method TEXT NOT NULL,          -- lukitus, sokeointi, ...
   lock_no TEXT,
+  manual_valve INTEGER NOT NULL DEFAULT 0, -- käsiventtiili: todistuskuva
+  photo_skipped INTEGER NOT NULL DEFAULT 0, -- kuitattu ilman suositeltua kuvaa
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','isolated','verified','removed')),
   isolated_by INTEGER REFERENCES users(id), isolated_at TEXT,
   verified_by INTEGER REFERENCES users(id), verified_at TEXT,
   removed_by INTEGER REFERENCES users(id), removed_at TEXT,
   note TEXT
+);
+-- Todistuskuvat erotuskohdista (operaattori ottaa tabletilla)
+CREATE TABLE IF NOT EXISTS net_point_photos (
+  point_id INTEGER NOT NULL REFERENCES net_points(id) ON DELETE CASCADE,
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (point_id, file_id)
 );
 CREATE TABLE IF NOT EXISTS net_files (
   net_id INTEGER NOT NULL REFERENCES net_forms(id) ON DELETE CASCADE,
@@ -207,6 +219,30 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `);
+
+// ---------- Siirrot olemassa oleviin tietokantoihin ----------
+const columns = (table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+const addColumn = (table, name, def) => { if (!columns(table).includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`); };
+addColumn('net_forms', 'equipment_id', 'INTEGER REFERENCES equipment(id) ON DELETE SET NULL');
+addColumn('net_forms', 'sent_by', 'INTEGER REFERENCES users(id)');
+addColumn('net_forms', 'sent_at', 'TEXT');
+addColumn('net_points', 'manual_valve', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('net_points', 'photo_skipped', 'INTEGER NOT NULL DEFAULT 0');
+// Uusi rooli 'engineer' (tuotannon insinööri): SQLite ei osaa muuttaa CHECK-ehtoa, joten
+// users-taulu rakennetaan uudelleen (SQLiten ohjeen mukainen 12 askeleen menettely).
+{
+  const sql = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='users'`).get()?.sql || '';
+  if (!sql.includes("'engineer'")) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      db.exec('BEGIN');
+      db.exec(sql.replace(/CREATE TABLE (IF NOT EXISTS )?"?users"?/, 'CREATE TABLE users_new')
+        .replace("CHECK (role IN ('admin','supervisor',", "CHECK (role IN ('admin','supervisor','engineer',"));
+      db.exec(`INSERT INTO users_new SELECT * FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users;`);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; } finally { db.exec('PRAGMA foreign_keys = ON'); }
+  }
+}
 
 // Apufunktiot
 const q = {

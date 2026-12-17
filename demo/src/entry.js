@@ -158,7 +158,8 @@ document.addEventListener('click', (e) => {
 const USERS = [
   ['admin@demo.fi', 'Anna Admin', 'Tilaajan pääkäyttäjä'],
   ['tj@demo.fi', 'Timo Työnjohtaja', 'Työnjohtaja, myöntää luvat'],
-  ['valvomo@demo.fi', 'Ville Valvomo', 'Valvomo / kenttä, lukitsee NET-kohdat'],
+  ['insinoori@demo.fi', 'Iida Insinööri', 'Tuotannon insinööri, laatii NET-lukituslistat'],
+  ['valvomo@demo.fi', 'Olli Operaattori', 'Operaattori, lukitsee kentällä tabletilla'],
   ['urakoitsija@demo.fi', 'Ulla Urakoitsija', 'Urakoitsijan pääkäyttäjä'],
   ['matti@demo.fi', 'Matti Asentaja', 'Urakoitsijan työntekijä'],
 ];

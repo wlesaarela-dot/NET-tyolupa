@@ -59,9 +59,11 @@ function handleErr(e, res) {
 }
 const fail = (msg, status = 400, details) => { const e = new Error(msg); e.status = status; e.details = details; throw e; };
 
-const CUSTOMER_ROLES = ['admin', 'supervisor', 'operator'];
+const CUSTOMER_ROLES = ['admin', 'supervisor', 'engineer', 'operator'];
 const isCustomer = (u) => CUSTOMER_ROLES.includes(u.role);
 const isManager = (u) => u.role === 'admin' || u.role === 'supervisor';
+// NET-lukituslistojen laatijat: pääkäyttäjä, työnjohtaja ja tuotannon insinööri
+const isPlanner = (u) => isManager(u) || u.role === 'engineer';
 const publicUser = (u) => u && ({ id: u.id, org_id: u.org_id, email: u.email, name: u.name, phone: u.phone, role: u.role, active: u.active, registered: !!u.password_hash });
 const linkedCustomerIds = (u) => isCustomer(u) ? [u.org_id]
   : q.all(`SELECT customer_id FROM org_links WHERE contractor_id=?`, u.org_id).map((r) => r.customer_id);
@@ -336,7 +338,7 @@ const ownEquipment = (req) => {
   return e;
 };
 // Laiterakenne kerralla: rivit [{ position, name, type, energy_sources, parent }], parent = yläposition positiotunnus
-api.post('/plants/:id/equipment/import', need(isManager), wrap((req, res) => {
+api.post('/plants/:id/equipment/import', need(isPlanner), wrap((req, res) => {
   const p = ownPlant(req);
   const rows = Array.isArray(req.body.rows) ? req.body.rows.slice(0, 2000) : [];
   if (!rows.length) fail('Ei tuotavia rivejä');
@@ -369,7 +371,7 @@ api.post('/plants/:id/equipment/import', need(isManager), wrap((req, res) => {
   audit(req.user, 'plant', p.id, 'equipment_import', { created: out.created });
   res.json(out);
 }));
-api.post('/equipment', need(isManager), wrap((req, res) => {
+api.post('/equipment', need(isPlanner), wrap((req, res) => {
   const p = ownPlant(req);
   const { position, name, type, energy_sources, notes, parent_id } = req.body;
   if (!position || !name) fail('Positio ja nimi vaaditaan');
@@ -377,13 +379,19 @@ api.post('/equipment', need(isManager), wrap((req, res) => {
     p.id, checkParent(p.id, parent_id), position, name, type || null, energy_sources || null, notes || null);
   res.json(q.get(`SELECT * FROM equipment WHERE id=?`, r.lastInsertRowid));
 }));
+// Positiohaku kaikista tilaajan laitoksista (NET-lukituslistan pääpositio)
+api.get('/equipment/search', need(isCustomer), (req, res) => {
+  const term = `%${String(req.query.q || '').trim()}%`;
+  res.json(q.all(`SELECT e.id, e.position, e.name, e.plant_id, p.name plant_name FROM equipment e JOIN plants p ON p.id=e.plant_id
+    WHERE p.org_id=? AND (e.position LIKE ? OR e.name LIKE ?) ORDER BY e.position LIMIT 50`, req.user.org_id, term, term));
+});
 api.get('/equipment/:id', wrap((req, res) => {
   const e = q.get(`SELECT e.*, p.org_id, p.name plant_name FROM equipment e JOIN plants p ON p.id=e.plant_id WHERE e.id=?`, req.params.id);
   if (!e || !linkedCustomerIds(req.user).includes(e.org_id)) fail('Laitetta ei löytynyt', 404);
   e.files = q.all(`SELECT id,original_name,mime,size,folder,created_at FROM files WHERE equipment_id=? ORDER BY created_at DESC`, e.id);
   res.json(e);
 }));
-api.put('/equipment/:id', need(isManager), wrap((req, res) => {
+api.put('/equipment/:id', need(isPlanner), wrap((req, res) => {
   const e = ownEquipment(req);
   const b = req.body;
   const parentId = 'parent_id' in b ? checkParent(e.plant_id, b.parent_id, e.id) : e.parent_id;
@@ -477,16 +485,23 @@ function loadNet(req, { write = false } = {}) {
 }
 function netDetails(n) {
   const users = (id) => id && q.get(`SELECT name FROM users WHERE id=?`, id)?.name;
-  return {
-    ...n,
-    plant_name: n.plant_id ? q.get(`SELECT name FROM plants WHERE id=?`, n.plant_id)?.name : null,
-    created_by_name: users(n.created_by), ready_by_name: users(n.ready_by), released_by_name: users(n.released_by),
-    release_requested_by_name: users(n.release_requested_by),
-    points: q.all(`SELECT np.*, e.position eq_position, e.name eq_name,
+  const eq = n.equipment_id ? q.get(`SELECT position, name FROM equipment WHERE id=?`, n.equipment_id) : null;
+  const points = q.all(`SELECT np.*, e.position eq_position, e.name eq_name,
         ui.name isolated_by_name, uv.name verified_by_name, ur.name removed_by_name
         FROM net_points np LEFT JOIN equipment e ON e.id=np.equipment_id
         LEFT JOIN users ui ON ui.id=np.isolated_by LEFT JOIN users uv ON uv.id=np.verified_by LEFT JOIN users ur ON ur.id=np.removed_by
-        WHERE net_id=? ORDER BY seq, np.id`, n.id),
+        WHERE net_id=? ORDER BY seq, np.id`, n.id);
+  for (const pt of points)
+    pt.photos = q.all(`SELECT f.id, f.original_name, f.mime, f.created_at, u.name uploader FROM net_point_photos pp JOIN files f ON f.id=pp.file_id
+      LEFT JOIN users u ON u.id=f.uploaded_by WHERE pp.point_id=? ORDER BY pp.created_at`, pt.id);
+  return {
+    ...n,
+    plant_name: n.plant_id ? q.get(`SELECT name FROM plants WHERE id=?`, n.plant_id)?.name : null,
+    eq_position: eq?.position || null, eq_name: eq?.name || null,
+    created_by_name: users(n.created_by), ready_by_name: users(n.ready_by), released_by_name: users(n.released_by),
+    release_requested_by_name: users(n.release_requested_by), sent_by_name: users(n.sent_by),
+    photo_policy: S.orgSettings(n.org_id).netPhotoPolicy,
+    points,
     files: q.all(`SELECT f.id,f.original_name,f.mime,f.folder FROM net_files nf JOIN files f ON f.id=nf.file_id WHERE nf.net_id=?`, n.id),
     permits: q.all(`SELECT id,number,title,type,status,valid_from,valid_to FROM permits WHERE net_id=? AND status!='template'`, n.id),
     release_blockers: S.releaseBlockers(n.id),
@@ -506,54 +521,107 @@ api.get('/nets', wrap((req, res) => {
     where.push(`n.id IN (${visible.join(',')})`);
   }
   if (req.query.status === 'templates') where.push(`n.status='template'`);
+  // Operaattorin kenttälista: kentälle lähetetyt lukittavat ja purettavat
+  else if (req.query.status === 'field') where.push(`(n.status='isolating' OR n.status IN ('release_requested','releasing'))`);
   else if (req.query.status === 'open') where.push(`n.status NOT IN ('released','template')`);
   else if (req.query.status) { where.push('n.status=?'); p.push(req.query.status); }
   else where.push(`n.status!='template'`);
-  res.json(q.all(`SELECT n.*, pl.name plant_name,
+  res.json(q.all(`SELECT n.*, pl.name plant_name, eq.position eq_position, eq.name eq_name,
       (SELECT COUNT(*) FROM net_points WHERE net_id=n.id) points_total,
+      (SELECT COUNT(*) FROM net_points WHERE net_id=n.id AND status='removed') points_removed,
+      (SELECT point FROM net_points WHERE net_id=n.id AND status IN ('pending','isolated') ORDER BY seq, id LIMIT 1) next_point,
       (SELECT COUNT(*) FROM net_points WHERE net_id=n.id AND status='verified') points_verified,
       (SELECT COUNT(*) FROM permits WHERE net_id=n.id AND status NOT IN ('completed','cancelled','template')) open_permits
-      FROM net_forms n LEFT JOIN plants pl ON pl.id=n.plant_id WHERE ${where.join(' AND ')} ORDER BY n.created_at DESC LIMIT 500`, ...p));
+      FROM net_forms n LEFT JOIN plants pl ON pl.id=n.plant_id LEFT JOIN equipment eq ON eq.id=n.equipment_id
+      WHERE ${where.join(' AND ')} ORDER BY n.created_at DESC LIMIT 500`, ...p));
 }));
-function copyNet(src, user, asTemplate, templateName) {
+// Kopioi NET-lukituslistan kohtineen (pohjasta, aiemmasta listasta tai pohjaksi). Kohdat alkavat aina tilasta 'odottaa'.
+function copyNet(src, user, asTemplate, templateName, over = {}) {
   return q.tx(() => {
-    const r = q.run(`INSERT INTO net_forms (org_id,plant_id,number,title,description,status,template_name,created_by) VALUES (?,?,?,?,?,?,?,?)`,
-      user.org_id, src.plant_id, asTemplate ? null : S.nextNumber('net_forms', user.org_id, 'NET'), src.title, src.description,
+    const r = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number,title,description,status,template_name,created_by) VALUES (?,?,?,?,?,?,?,?,?)`,
+      user.org_id, over.plant_id || src.plant_id, over.equipment_id || src.equipment_id || null,
+      asTemplate ? null : S.nextNumber('net_forms', user.org_id, 'NET'), over.title || src.title, over.description || src.description,
       asTemplate ? 'template' : 'draft', asTemplate ? templateName : null, user.id);
     const id = r.lastInsertRowid;
+    let seq = 0;
     for (const pt of q.all(`SELECT * FROM net_points WHERE net_id=? ORDER BY seq, id`, src.id))
-      q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,note) VALUES (?,?,?,?,?,?,?,?)`,
-        id, pt.seq, pt.equipment_id, pt.point, pt.energy_type, pt.method, pt.lock_no, pt.note);
+      q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,manual_valve,note) VALUES (?,?,?,?,?,?,?,?,?)`,
+        id, ++seq, pt.equipment_id, pt.point, pt.energy_type, pt.method, asTemplate ? pt.lock_no : null, pt.manual_valve, pt.note);
     for (const f of q.all(`SELECT file_id FROM net_files WHERE net_id=?`, src.id)) q.run(`INSERT INTO net_files VALUES (?,?)`, id, f.file_id);
     return id;
   });
 }
 api.post('/nets', need(isCustomer), wrap((req, res) => {
   let id;
-  if (req.body.template_id) {
-    const t = q.get(`SELECT * FROM net_forms WHERE id=? AND org_id=? AND status='template'`, req.body.template_id, req.user.org_id);
-    if (!t) fail('Pohjaa ei löytynyt', 404);
-    id = copyNet(t, req.user, false);
+  const b = req.body;
+  // Pääpositio: laitos päätellään positiosta
+  const eq = b.equipment_id ? q.get(`SELECT e.id, e.plant_id FROM equipment e JOIN plants p ON p.id=e.plant_id WHERE e.id=? AND p.org_id=?`, b.equipment_id, req.user.org_id) : null;
+  if (b.equipment_id && !eq) fail('Positiota ei löytynyt', 404);
+  const over = { title: b.title, description: b.description, equipment_id: eq?.id, plant_id: eq?.plant_id || b.plant_id };
+  if (b.template_id || b.copy_from) {
+    // Pohjasta tai mistä tahansa aiemmasta lukituslistasta (NET-kirjasto)
+    const t = b.template_id
+      ? q.get(`SELECT * FROM net_forms WHERE id=? AND org_id=? AND status='template'`, b.template_id, req.user.org_id)
+      : q.get(`SELECT * FROM net_forms WHERE id=? AND org_id=?`, b.copy_from, req.user.org_id);
+    if (!t) fail(b.template_id ? 'Pohjaa ei löytynyt' : 'Lukituslistaa ei löytynyt', 404);
+    id = copyNet(t, req.user, false, null, over);
   } else {
-    if (!req.body.title) fail('Otsikko vaaditaan');
-    if (req.body.plant_id) ownPlant(req);
-    id = q.run(`INSERT INTO net_forms (org_id,plant_id,number,title,description,created_by) VALUES (?,?,?,?,?,?)`,
-      req.user.org_id, req.body.plant_id || null, S.nextNumber('net_forms', req.user.org_id, 'NET'), req.body.title, req.body.description || null, req.user.id).lastInsertRowid;
+    if (!b.title) fail('Otsikko vaaditaan');
+    if (b.plant_id && !eq) ownPlant(req);
+    id = q.run(`INSERT INTO net_forms (org_id,plant_id,equipment_id,number,title,description,created_by) VALUES (?,?,?,?,?,?,?)`,
+      req.user.org_id, over.plant_id || null, eq?.id || null, S.nextNumber('net_forms', req.user.org_id, 'NET'), b.title, b.description || null, req.user.id).lastInsertRowid;
   }
-  audit(req.user, 'net', id, 'create');
+  audit(req.user, 'net', id, 'create', b.copy_from ? { copy_from: Number(b.copy_from) } : undefined);
   res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, id)));
 }));
+// NET-kirjasto: aiemmat lukituslistat ja pohjat positiolla tai hakusanalla. Positiohaku kattaa
+// myös alapositiot (esim. pumppu → moottori ja venttiilit).
+api.get('/nets/library', need(isCustomer), wrap((req, res) => {
+  const org = req.user.org_id;
+  const where = ['n.org_id=?'], p = [org];
+  if (req.query.equipment_id) {
+    const ids = q.all(`WITH RECURSIVE sub(id) AS (SELECT id FROM equipment WHERE id=?
+        UNION SELECT e.id FROM equipment e JOIN sub ON e.parent_id=sub.id) SELECT id FROM sub`, Number(req.query.equipment_id)).map((r) => r.id);
+    if (!ids.length) return res.json([]);
+    const list = ids.join(',');
+    where.push(`(n.equipment_id IN (${list}) OR n.id IN (SELECT net_id FROM net_points WHERE equipment_id IN (${list})))`);
+  }
+  const term = String(req.query.q || '').trim();
+  if (term) {
+    const like = `%${term}%`;
+    where.push(`(n.title LIKE ? OR n.number LIKE ? OR n.template_name LIKE ? OR eq.position LIKE ?
+      OR n.id IN (SELECT np.net_id FROM net_points np LEFT JOIN equipment e2 ON e2.id=np.equipment_id WHERE np.point LIKE ? OR e2.position LIKE ?))`);
+    p.push(like, like, like, like, like, like);
+  }
+  if (req.query.plant_id) { where.push('n.plant_id=?'); p.push(req.query.plant_id); }
+  if (req.query.exclude) { where.push('n.id!=?'); p.push(req.query.exclude); }
+  const nets = q.all(`SELECT n.id, n.number, n.title, n.template_name, n.status, n.created_at, n.released_at, n.plant_id, n.equipment_id,
+      pl.name plant_name, eq.position eq_position, eq.name eq_name, u.name created_by_name
+      FROM net_forms n LEFT JOIN plants pl ON pl.id=n.plant_id LEFT JOIN equipment eq ON eq.id=n.equipment_id LEFT JOIN users u ON u.id=n.created_by
+      WHERE ${where.join(' AND ')} ORDER BY (n.status='template') DESC, n.created_at DESC LIMIT 100`, ...p);
+  for (const n of nets) {
+    n.points = q.all(`SELECT np.seq, np.point, np.energy_type, np.method, np.manual_valve, e.position eq_position
+      FROM net_points np LEFT JOIN equipment e ON e.id=np.equipment_id WHERE np.net_id=? ORDER BY np.seq, np.id`, n.id);
+  }
+  res.json(nets);
+}));
 api.get('/nets/:id', wrap((req, res) => res.json(netDetails(loadNet(req)))));
-api.put('/nets/:id', need(isManager), wrap((req, res) => {
+api.put('/nets/:id', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
   if (!['draft', 'isolating', 'template'].includes(n.status)) fail('Valmiiksi merkittyä NET-kaavaketta ei voi muokata');
   const b = req.body;
-  q.run(`UPDATE net_forms SET title=?, description=?, plant_id=?, template_name=? WHERE id=?`,
-    b.title ?? n.title, b.description ?? n.description, b.plant_id ?? n.plant_id, b.template_name ?? n.template_name, n.id);
+  let eqId = n.equipment_id, plantId = b.plant_id ?? n.plant_id;
+  if ('equipment_id' in b) {
+    const eq = b.equipment_id ? q.get(`SELECT e.id, e.plant_id FROM equipment e JOIN plants p ON p.id=e.plant_id WHERE e.id=? AND p.org_id=?`, b.equipment_id, req.user.org_id) : null;
+    if (b.equipment_id && !eq) fail('Positiota ei löytynyt', 404);
+    eqId = eq?.id || null; if (eq) plantId = eq.plant_id;
+  }
+  q.run(`UPDATE net_forms SET title=?, description=?, plant_id=?, equipment_id=?, template_name=? WHERE id=?`,
+    b.title ?? n.title, b.description ?? n.description, plantId, eqId, b.template_name ?? n.template_name, n.id);
   netChanged(n);
   res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
 }));
-api.delete('/nets/:id', need(isManager), wrap((req, res) => {
+api.delete('/nets/:id', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
   if (!['draft', 'template'].includes(n.status)) fail('Vain luonnoksen tai pohjan voi poistaa');
   if (q.get(`SELECT id FROM permits WHERE net_id=? AND status!='template'`, n.id)) fail('NET on liitetty työlupaan');
@@ -562,14 +630,14 @@ api.delete('/nets/:id', need(isManager), wrap((req, res) => {
   res.json({ ok: true });
 }));
 // Erotuskohdat (mitä pitää lukita)
-api.post('/nets/:id/points', need(isManager), wrap((req, res) => {
+api.post('/nets/:id/points', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
   if (!['draft', 'isolating', 'template'].includes(n.status)) fail('Valmiiksi merkittyyn NET-kaavakkeeseen ei voi lisätä kohtia');
-  const { point, energy_type, method, lock_no, equipment_id, note } = req.body;
+  const { point, energy_type, method, lock_no, equipment_id, note, manual_valve } = req.body;
   if (!point || !energy_type || !method) fail('Kohta, energiamuoto ja erotustapa vaaditaan');
   const seq = (q.get(`SELECT MAX(seq) m FROM net_points WHERE net_id=?`, n.id).m || 0) + 1;
-  q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,note) VALUES (?,?,?,?,?,?,?,?)`,
-    n.id, seq, equipment_id || null, point, energy_type, method, lock_no || null, note || null);
+  q.run(`INSERT INTO net_points (net_id,seq,equipment_id,point,energy_type,method,lock_no,manual_valve,note) VALUES (?,?,?,?,?,?,?,?,?)`,
+    n.id, seq, equipment_id || null, point, energy_type, method, lock_no || null, manual_valve ? 1 : 0, note || null);
   netChanged(n);
   res.json(netDetails(n));
 }));
@@ -578,16 +646,17 @@ api.put('/nets/:id/points/:pid', need(isCustomer), wrap((req, res) => {
   const pt = q.get(`SELECT * FROM net_points WHERE id=? AND net_id=?`, req.params.pid, n.id);
   if (!pt) fail('Kohtaa ei löytynyt', 404);
   const b = req.body;
-  if (['draft', 'isolating', 'template'].includes(n.status) && isManager(req.user)) {
-    q.run(`UPDATE net_points SET point=?, energy_type=?, method=?, lock_no=?, equipment_id=?, note=?, seq=? WHERE id=?`,
-      b.point ?? pt.point, b.energy_type ?? pt.energy_type, b.method ?? pt.method, b.lock_no ?? pt.lock_no, b.equipment_id ?? pt.equipment_id, b.note ?? pt.note, b.seq ?? pt.seq, pt.id);
+  if (['draft', 'isolating', 'template'].includes(n.status) && isPlanner(req.user)) {
+    q.run(`UPDATE net_points SET point=?, energy_type=?, method=?, lock_no=?, equipment_id=?, note=?, seq=?, manual_valve=? WHERE id=?`,
+      b.point ?? pt.point, b.energy_type ?? pt.energy_type, b.method ?? pt.method, b.lock_no ?? pt.lock_no, b.equipment_id ?? pt.equipment_id, b.note ?? pt.note, b.seq ?? pt.seq,
+      b.manual_valve === undefined ? pt.manual_valve : (b.manual_valve ? 1 : 0), pt.id);
   } else if (b.lock_no !== undefined || b.note !== undefined) {
     q.run(`UPDATE net_points SET lock_no=COALESCE(?,lock_no), note=COALESCE(?,note) WHERE id=?`, b.lock_no ?? null, b.note ?? null, pt.id);
   }
   netChanged(n);
   res.json(netDetails(n));
 }));
-api.delete('/nets/:id/points/:pid', need(isManager), wrap((req, res) => {
+api.delete('/nets/:id/points/:pid', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
   if (!['draft', 'template'].includes(n.status) && q.get(`SELECT status FROM net_points WHERE id=?`, req.params.pid)?.status !== 'pending')
     fail('Lukittua kohtaa ei voi poistaa');
@@ -595,9 +664,79 @@ api.delete('/nets/:id/points/:pid', need(isManager), wrap((req, res) => {
   netChanged(n);
   res.json(netDetails(n));
 }));
-// Kenttäpäätteen toimenpiteet reaaliajassa: lukitse, varmista nollaenergia, poista lukitus
+// Lukitusjärjestyksen muutos: kohta ylös (-1) tai alas (+1)
+api.post('/nets/:id/points/:pid/move', need(isPlanner), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (!['draft', 'isolating', 'template'].includes(n.status)) fail('Valmiin NET-tilan järjestystä ei voi muuttaa');
+  const pts = q.all(`SELECT id, status FROM net_points WHERE net_id=? ORDER BY seq, id`, n.id);
+  const i = pts.findIndex((p) => p.id === Number(req.params.pid));
+  if (i < 0) fail('Kohtaa ei löytynyt', 404);
+  const j = i + (Number(req.body.dir) < 0 ? -1 : 1);
+  if (j < 0 || j >= pts.length) return res.json(netDetails(n));
+  if (n.status !== 'template' && (pts[i].status !== 'pending' || pts[j].status !== 'pending')) fail('Jo kuitattujen kohtien järjestystä ei voi muuttaa');
+  [pts[i], pts[j]] = [pts[j], pts[i]];
+  q.tx(() => pts.forEach((p, k) => q.run(`UPDATE net_points SET seq=? WHERE id=?`, k + 1, p.id)));
+  netChanged(n);
+  res.json(netDetails(n));
+}));
+// Insinööri lähettää valmiin lukituslistan kentälle: näkyy operaattorien tabletilla
+api.post('/nets/:id/send', need(isPlanner), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  if (n.status !== 'draft') fail('Vain luonnoksen voi lähettää kentälle');
+  if (!q.get(`SELECT id FROM net_points WHERE net_id=?`, n.id)) fail('Lukituslistassa ei ole kohtia');
+  q.run(`UPDATE net_forms SET status='isolating', sent_by=?, sent_at=? WHERE id=?`, req.user.id, nowIso(), n.id);
+  notify(orgUsers(n.org_id, ['operator']), { title: `Uusi lukituslista ${n.number}`, body: n.title, link: `#/field/${n.id}` });
+  audit(req.user, 'net', n.id, 'send');
+  netChanged(n);
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
+}));
+// Todistuskuvat (operaattori ottaa tabletin kameralla)
+const photoUpload = multer({
+  storage: multer.diskStorage({
+    destination: path.join(DATA_DIR, 'uploads'),
+    filename: (req, file, cb) => cb(null, crypto.randomBytes(16).toString('hex') + (path.extname(file.originalname).toLowerCase().slice(0, 10) || '.jpg')),
+  }),
+  limits: { fileSize: parseInt(process.env.MAX_UPLOAD_MB || '25', 10) * 1024 * 1024 },
+  fileFilter: (req, file, cb) => cb(null, /^image\/(png|jpe?g|webp|heic|heif)$/.test(file.mimetype)),
+});
+function loadPoint(req, n) {
+  const pt = q.get(`SELECT * FROM net_points WHERE id=? AND net_id=?`, req.params.pid, n.id);
+  if (!pt) fail('Kohtaa ei löytynyt', 404);
+  return pt;
+}
+api.post('/nets/:id/points/:pid/photos', need(isCustomer), photoUpload.array('photos', 10), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  const pt = loadPoint(req, n);
+  if (['template', 'released'].includes(n.status)) fail('Tähän NET-tilaan ei voi lisätä kuvia');
+  if (!req.files?.length) fail('Ei kuvaa tai tiedostotyyppi ei ole sallittu (JPEG, PNG, WebP, HEIC)');
+  q.tx(() => {
+    for (const f of req.files) {
+      const fid = q.run(`INSERT INTO files (org_id,plant_id,equipment_id,folder,original_name,stored_name,mime,size,uploaded_by) VALUES (?,?,?,?,?,?,?,?,?)`,
+        n.org_id, n.plant_id, pt.equipment_id, 'NET-todistuskuvat', `${n.number || 'NET'} kohta ${pt.seq} ${Buffer.from(f.originalname, 'latin1').toString('utf8')}`.slice(0, 200),
+        f.filename, f.mimetype, f.size, req.user.id).lastInsertRowid;
+      q.run(`INSERT INTO net_point_photos (point_id,file_id) VALUES (?,?)`, pt.id, fid);
+    }
+    q.run(`UPDATE net_points SET photo_skipped=0 WHERE id=?`, pt.id);
+  });
+  audit(req.user, 'net_point', pt.id, 'photo', { net: n.id, count: req.files.length });
+  netChanged(n);
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
+}));
+api.delete('/nets/:id/points/:pid/photos/:fid', need(isCustomer), wrap((req, res) => {
+  const n = loadNet(req, { write: true });
+  const pt = loadPoint(req, n);
+  const f = q.get(`SELECT f.* FROM net_point_photos pp JOIN files f ON f.id=pp.file_id WHERE pp.point_id=? AND pp.file_id=?`, pt.id, req.params.fid);
+  if (!f) fail('Kuvaa ei löytynyt', 404);
+  if (pt.status !== 'pending' && !isManager(req.user)) fail('Kuitatun kohdan todistuskuvaa ei voi poistaa');
+  if (f.uploaded_by !== req.user.id && !isManager(req.user)) fail('Vain kuvan ottaja voi poistaa kuvan', 403);
+  q.run(`DELETE FROM files WHERE id=?`, f.id);
+  fs.rm(path.join(DATA_DIR, 'uploads', f.stored_name), () => {});
+  netChanged(n);
+  res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
+}));
+// Kenttäpäätteen toimenpiteet reaaliajassa: lukitse, varmista nollaenergia, kuittaa valmiiksi (lukittu + varmistettu), poista lukitus
 api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
-  if (!['isolate', 'verify', 'remove', 'undo'].includes(req.params.action)) fail('Tuntematon toimenpide', 404);
+  if (!['isolate', 'verify', 'complete', 'remove', 'undo'].includes(req.params.action)) fail('Tuntematon toimenpide', 404);
   const n = loadNet(req, { write: true });
   if (n.status === 'template') fail('Pohjaan ei tehdä toimenpiteitä');
   const pt = q.get(`SELECT * FROM net_points WHERE id=? AND net_id=?`, req.params.pid, n.id);
@@ -605,9 +744,25 @@ api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
   const now = nowIso(), uid = req.user.id, a = req.params.action;
   if (req.body.lock_no) q.run(`UPDATE net_points SET lock_no=? WHERE id=?`, req.body.lock_no, pt.id);
   if (req.body.note) q.run(`UPDATE net_points SET note=? WHERE id=?`, req.body.note, pt.id);
-  if (a === 'isolate') {
+  // Lukitukset tehdään annetussa järjestyksessä
+  const earlierOpen = () => q.get(`SELECT seq, point FROM net_points WHERE net_id=? AND status='pending' AND (seq<? OR (seq=? AND id<?)) ORDER BY seq, id LIMIT 1`,
+    n.id, pt.seq, pt.seq, pt.id);
+  const checkOrder = () => { const e = earlierOpen(); if (e) fail(`Lukitse ensin aiempi kohta: ${e.point}`); };
+  if (a === 'complete') {
+    if (!['draft', 'isolating'].includes(n.status)) fail('NET-tila on jo valmis');
+    if (!['pending', 'isolated'].includes(pt.status)) fail('Kohta on jo kuitattu');
+    checkOrder();
+    const photos = q.get(`SELECT COUNT(*) c FROM net_point_photos WHERE point_id=?`, pt.id).c;
+    const skipped = pt.manual_valve && !photos;
+    if (skipped && S.orgSettings(n.org_id).netPhotoPolicy === 'required') fail('Käsiventtiilistä vaaditaan todistuskuva ennen kuittausta');
+    if (skipped && !req.body.skip_photo) fail('Käsiventtiilistä suositellaan vahvasti todistuskuvaa. Ota kuva tai vahvista kuittaus ilman kuvaa.');
+    q.run(`UPDATE net_points SET status='verified', isolated_by=COALESCE(isolated_by,?), isolated_at=COALESCE(isolated_at,?), verified_by=?, verified_at=?, photo_skipped=? WHERE id=?`,
+      uid, now, uid, now, skipped ? 1 : 0, pt.id);
+    if (n.status === 'draft') q.run(`UPDATE net_forms SET status='isolating' WHERE id=?`, n.id);
+  } else if (a === 'isolate') {
     if (!['draft', 'isolating'].includes(n.status)) fail('NET-tila on jo valmis');
     if (pt.status !== 'pending') fail('Kohta on jo lukittu');
+    checkOrder();
     q.run(`UPDATE net_points SET status='isolated', isolated_by=?, isolated_at=? WHERE id=?`, uid, now, pt.id);
     if (n.status === 'draft') q.run(`UPDATE net_forms SET status='isolating' WHERE id=?`, n.id);
   } else if (a === 'verify') {
@@ -615,7 +770,7 @@ api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
     q.run(`UPDATE net_points SET status='verified', verified_by=?, verified_at=? WHERE id=?`, uid, now, pt.id);
   } else if (a === 'undo') {
     if (n.status !== 'isolating') fail('Toimenpidettä ei voi perua tässä tilassa');
-    if (pt.status === 'verified') q.run(`UPDATE net_points SET status='isolated', verified_by=NULL, verified_at=NULL WHERE id=?`, pt.id);
+    if (pt.status === 'verified') q.run(`UPDATE net_points SET status='isolated', verified_by=NULL, verified_at=NULL, photo_skipped=0 WHERE id=?`, pt.id);
     else if (pt.status === 'isolated') q.run(`UPDATE net_points SET status='pending', isolated_by=NULL, isolated_at=NULL WHERE id=?`, pt.id);
   } else if (a === 'remove') {
     if (!['ready', 'release_requested', 'releasing'].includes(n.status)) fail('Lukituksia voi poistaa vasta purettaessa valmista NET-tilaa');
@@ -629,7 +784,7 @@ api.post('/nets/:id/points/:pid/:action', need(isCustomer), wrap((req, res) => {
       notify(orgUsers(n.org_id, ['admin', 'supervisor']), { title: `NET-tila ${n.number} purettu`, body: n.title, link: `#/nets/${n.id}`, push: false });
     }
   }
-  audit(req.user, 'net_point', pt.id, a, { net: n.id });
+  audit(req.user, 'net_point', pt.id, a, { net: n.id, ...(a === 'complete' && req.body.skip_photo ? { photo_skipped: true } : {}) });
   netChanged(n);
   res.json(netDetails(q.get(`SELECT * FROM net_forms WHERE id=?`, n.id)));
 }));
@@ -691,7 +846,7 @@ api.delete('/nets/:id/files/:fid', need(isCustomer), wrap((req, res) => {
   q.run(`DELETE FROM net_files WHERE net_id=? AND file_id=?`, n.id, req.params.fid);
   res.json(netDetails(n));
 }));
-api.post('/nets/:id/save-template', need(isManager), wrap((req, res) => {
+api.post('/nets/:id/save-template', need(isPlanner), wrap((req, res) => {
   const n = loadNet(req, { write: true });
   const id = copyNet(n, req.user, true, req.body.name || n.title);
   res.json({ id });
