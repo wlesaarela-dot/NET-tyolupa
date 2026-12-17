@@ -50,7 +50,7 @@ Valvomonäyttö: `/board.html?t=demo-naytto`
 - PWA ja push-ilmoitukset vaativat **HTTPS**-yhteyden. Aja sovellus esim. käänteisvälityspalvelimen (Caddy, nginx) takana.
 - Tiedot ja ladatut tiedostot tallentuvat hakemistoon `DATA_DIR` (oletus `./data`): SQLite-tietokanta ja `uploads/`. Varmuuskopioi tämä hakemisto.
 - Docker: `docker build -t tyolupa . && docker run -p 8080:8080 -v tyolupa-data:/data tyolupa`
-- Firebase Hosting + Cloud Run: katso **[JULKAISU.md](JULKAISU.md)**.
+- Firebase Hosting + Cloud Run: katso **[JULKAISU.md](JULKAISU.md)** (julkaisu onnistuu kokonaan selaimessa Google Cloud Shellissä).
 
 Ympäristömuuttujat:
 

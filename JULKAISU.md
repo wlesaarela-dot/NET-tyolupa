@@ -32,25 +32,64 @@ Cloud Scheduler ─ 5 min välein ─► POST /api/cron/tick (vanhenemisvaroituk
 
 Paikallinen käyttö toimii kuten ennenkin (`npm start`).
 
-## Mitä tarvitset
+## Julkaisu selaimessa (Google Cloud Shell)
 
-1. Firebase-projekti **Blaze-hinnoittelulla** (Cloud Run -ohjaus vaatii laskutuksen).
-2. Koneelle `gcloud` (Google Cloud CLI) ja Node.js 22. Kirjaudu: `gcloud auth login` ja `npx firebase-tools login`.
-3. Pääsy oman domainin DNS-asetuksiin.
+Omalle koneelle ei tarvitse asentaa mitään. Google Cloud Shell on selaimessa toimiva komentorivi, jossa git, Node.js, gcloud ja Firebase-työkalut ovat valmiina. Se on maksuton.
 
-## Ensimmäinen julkaisu
+### 1. Ota laskutus käyttöön (kerran)
+
+1. Avaa [Firebase-konsoli](https://console.firebase.google.com/) ja valitse projekti **net-tyolupa**.
+2. Vasemmasta alakulmasta **Upgrade** → valitse **Blaze** (maksu käytön mukaan). Cloud Run toimii vain Blaze-tasolla.
+3. Suositus: aseta samalla budjettihälytys, esim. 20 €/kk. Hälytys lähettää sähköpostin, mutta ei pysäytä palvelua.
+
+### 2. Avaa koodi Cloud Shellissä
+
+Avaa tämä linkki. Kirjaudu samalla Google-tilillä kuin Firebaseen ja hyväksy, kun Cloud Shell kysyy luottamuksesta repoon:
+
+**https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/wlesaarela-dot/NET-tyolupa**
+
+Ruudun alaosaan aukeaa komentorivi, joka on jo kansiossa `NET-tyolupa`. Kirjoita komennot sinne ja paina Enter jokaisen rivin jälkeen. Jos komentorivi ei ole kansiossa, aja ensin `cd ~/NET-tyolupa`.
+
+### 3. Valitse projekti
 
 ```bash
-cp deploy/config.example.sh deploy/config.sh   # täytä PROJECT_ID, VAPID_SUBJECT
-cp .firebaserc.example .firebaserc             # täytä sama projektin ID
-npm ci
-bash deploy/setup.sh     # kerran: rajapinnat, ämpäri, palvelutili, salaisuudet
-bash deploy/deploy.sh    # kontti Cloud Runiin, ajastin, Firebase Hosting
+gcloud config set project net-tyolupa
 ```
 
-Sen jälkeen sovellus vastaa osoitteessa `https://net-tyolupa.web.app/`. Avaa se ja rekisteröi tilaajaorganisaatio. Testiaineiston (`npm run seed`) voi ajaa vain paikallisesti, joten tyhjästä aloittaminen on tuotannossa oikea tapa.
+Cloud Shell käyttää Google-tiliäsi automaattisesti, joten erillistä kirjautumista ei tarvita. Jos Cloud Shell kysyy lupaa (Authorize), hyväksy.
 
-Myöhemmät päivitykset: `bash deploy/deploy.sh` (tai `run` / `hosting` erikseen).
+### 4. Valmistele Google Cloud (kerran, noin 2 min)
+
+```bash
+bash deploy/setup.sh
+```
+
+Jos se kysyy jotain (esim. `Y/n`), vastaa `Y`.
+
+### 5. Julkaise (noin 5 min)
+
+```bash
+bash deploy/deploy.sh
+```
+
+Lopuksi skripti tulostaa osoitteen, esim. `https://net-tyolupa.web.app/`. Avaa se ja rekisteröi ensin tilaajaorganisaatio. Rekisteröitynyt käyttäjä on organisaationsa pääkäyttäjä.
+
+### Päivitykset myöhemmin
+
+Kun koodi päivittyy GitHubissa, avaa Cloud Shell ja aja:
+
+```bash
+cd ~/NET-tyolupa && git pull && bash deploy/deploy.sh
+```
+
+Asetukset ovat tiedostossa `deploy/config.sh` (luodaan automaattisesti). Oletukset käyvät sellaisinaan.
+
+### Jos jokin menee pieleen
+
+- **"Billing account ... not found" tai "requires billing"**: Blaze-taso puuttuu, katso kohta 1.
+- **"PERMISSION_DENIED" rakennuksessa**: aja `bash deploy/setup.sh` uudelleen ja sen jälkeen `bash deploy/deploy.sh`.
+- **Firebase: "Failed to authenticate"**: aja `firebase login --no-localhost`, avaa näytetty linkki, kirjaudu ja liitä saamasi koodi komentoriville.
+- Muussa tapauksessa kopioi virheilmoitus projektin keskusteluun.
 
 ## Domain
 

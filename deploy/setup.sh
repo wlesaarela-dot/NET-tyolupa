@@ -3,6 +3,7 @@
 # Ottaa käyttöön rajapinnat, luo ämpärin, palvelutilin, salaisuudet ja ajastimen.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[ -f deploy/config.sh ] || cp deploy/config.example.sh deploy/config.sh
 source deploy/config.sh
 SA="${SERVICE}-run@${PROJECT_ID}.iam.gserviceaccount.com"
 
@@ -11,6 +12,12 @@ gcloud config set project "$PROJECT_ID"
 echo "== Rajapinnat"
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
   secretmanager.googleapis.com cloudscheduler.googleapis.com storage.googleapis.com
+
+echo "== Rakennusoikeudet (Cloud Build käyttää oletuspalvelutiliä)"
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+  --role=roles/run.builder --condition=None >/dev/null
 
 echo "== Ämpäri gs://$BUCKET"
 gcloud storage buckets describe "gs://$BUCKET" >/dev/null 2>&1 || \

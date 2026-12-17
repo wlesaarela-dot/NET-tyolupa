@@ -5,6 +5,7 @@
 #      bash deploy/deploy.sh hosting  (vain selainsovellus)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[ -f deploy/config.sh ] || cp deploy/config.example.sh deploy/config.sh
 source deploy/config.sh
 BASE_PATH="${BASE_PATH%/}"
 SA="${SERVICE}-run@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -13,7 +14,7 @@ WHAT="${1:-all}"
 if [[ "$WHAT" == all || "$WHAT" == run ]]; then
   echo "== Cloud Run: $SERVICE ($REGION)"
   # max-instances=1: SQLite ja reaaliaikaiset tapahtumat vaativat yhden instanssin.
-  gcloud run deploy "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --source=. \
+  gcloud run deploy "$SERVICE" --quiet --project="$PROJECT_ID" --region="$REGION" --source=. \
     --service-account="$SA" --allow-unauthenticated \
     --execution-environment=gen2 --cpu=1 --memory=512Mi \
     --min-instances=0 --max-instances=1 --concurrency=250 --timeout=300 \
@@ -46,5 +47,7 @@ if [[ "$WHAT" == all || "$WHAT" == hosting ]]; then
     h.rewrites = [{ source: base + "/api/**", run: { serviceId: service, region } }];
     fs.writeFileSync("firebase.json", JSON.stringify(f, null, 2) + "\n");
   ' "$BASE_PATH" "$SERVICE" "$REGION"
-  npx --yes firebase-tools deploy --only hosting --project "$PROJECT_ID"
+  if command -v firebase >/dev/null; then FIREBASE=firebase; else FIREBASE="npx --yes firebase-tools"; fi
+  $FIREBASE deploy --only hosting --project "$PROJECT_ID"
+  echo "Valmis: https://${PROJECT_ID}.web.app${BASE_PATH}/"
 fi
