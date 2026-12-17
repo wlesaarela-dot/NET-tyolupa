@@ -34,11 +34,12 @@ if [[ "$WHAT" == all || "$WHAT" == run ]]; then
   URL=$(gcloud run services describe "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)')
   CRON=$(gcloud secrets versions access latest --secret=tyolupa-cron-secret --project="$PROJECT_ID")
   JOB_ARGS=(--project="$PROJECT_ID" --location="${SCHEDULER_REGION:-europe-west1}" --schedule="*/5 * * * *" --time-zone="Europe/Helsinki"
-    --uri="$URL$BASE_PATH/api/cron/tick" --http-method=POST --headers="X-Cron-Secret=$CRON")
+    --uri="$URL$BASE_PATH/api/cron/tick" --http-method=POST)
+  # Huom: create käyttää lippua --headers, update taas --update-headers.
   if gcloud scheduler jobs describe tyolupa-tick --project="$PROJECT_ID" --location="${SCHEDULER_REGION:-europe-west1}" >/dev/null 2>&1; then
-    gcloud scheduler jobs update http tyolupa-tick "${JOB_ARGS[@]}" >/dev/null
+    gcloud scheduler jobs update http tyolupa-tick "${JOB_ARGS[@]}" --update-headers="X-Cron-Secret=$CRON" >/dev/null
   else
-    gcloud scheduler jobs create http tyolupa-tick "${JOB_ARGS[@]}" >/dev/null
+    gcloud scheduler jobs create http tyolupa-tick "${JOB_ARGS[@]}" --headers="X-Cron-Secret=$CRON" >/dev/null
   fi
   echo "Cloud Run: $URL"
 fi
