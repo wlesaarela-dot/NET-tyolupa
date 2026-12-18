@@ -69,8 +69,8 @@ module.exports = function seedExtra() {
     const f = q.run(`INSERT INTO files (org_id,plant_id,folder,original_name,stored_name,mime,size,uploaded_by) VALUES (?,?,?,?,?,?,?,?)`,
       cust, plant, 'Tehdaskartta', `${l.name}.png`, stored, 'image/png', MAP_PNG[i].length, admin).lastInsertRowid;
     return q.run(`INSERT INTO map_levels (org_id,plant_id,name,elevation,sort,file_id,width,height,data) VALUES (?,?,?,?,?,?,?,?,?)`,
-      cust, plant, l.name, l.elevation, i, f, 4000, 557, JSON.stringify(l.data)).lastInsertRowid;
+      cust, plant, l.name, l.elevation, i, f, l.width, l.height, JSON.stringify(l.data)).lastInsertRowid;
   });
-  q.run(`UPDATE equipment SET map_level_id=?, map_cell=? WHERE id=?`, levels[0], 'J17-18', p101);
+  q.run(`UPDATE equipment SET map_level_id=?, map_cell=? WHERE id=?`, levels[0], 'J-K/17-18', p101);
   q.run(`UPDATE equipment SET map_level_id=?, map_cell=? WHERE id=?`, levels[1], 'L-N/30-31', t01);
 };

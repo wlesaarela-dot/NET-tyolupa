@@ -146,3 +146,23 @@ function nearestForPermit(q, p) {
   return { level: { id: l.id, name: l.name, elevation: l.elevation }, cell, items };
 }
 module.exports.nearestForPermit = nearestForPermit;
+
+/**
+ * Lähin ovi (hätäuloskäytävä) tason nimen ja pilarin perusteella, esim. Hälytä apua -näkymän "Olen muualla".
+ * Pilari voi olla "J/40", "J40", "J17-18" tai "J-K/17-18". Palauttaa { label, cell, meters, level } tai null.
+ */
+function nearestDoor(q, orgId, levelName, pillar) {
+  const name = String(levelName || '').trim().toLowerCase();
+  if (!name || !String(pillar || '').trim()) return null;
+  const l = q.all(`SELECT id,name,data FROM map_levels WHERE org_id=? ORDER BY sort, id`, orgId).find((x) => x.name.trim().toLowerCase() === name);
+  if (!l) return null;
+  const d = JSON.parse(l.data || '{}');
+  const rect = G.cellRect(d.grid, String(pillar).trim());
+  if (!rect) return null;
+  const n = G.nearestByType(d, { x: rect.cx, y: rect.cy }).exit;
+  if (!n) return null;
+  const ppm = G.pxPerMeter(d.grid), t = n.target;
+  return { label: [t.id, t.n].filter(Boolean).join(', ') + (n.viaStairs ? ' (portaan kautta)' : ''), cell: G.cellLabel(d.grid, t.x, t.y),
+    meters: ppm ? Math.round(n.dist / ppm) : null, level: l.name };
+}
+module.exports.nearestDoor = nearestDoor;

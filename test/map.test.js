@@ -149,6 +149,10 @@ test('tasot, luvan sijainti laitteelta ja urakoitsijan pääsy karttaan', async 
   assert.deepEqual(nf.items.map((i) => i.key), ['exit', 'shower']);
   assert.equal(nf.items[0].id, 'OVI 201');
   assert.ok(nf.items[0].meters > 0);
+  // Lähin ovi tason nimellä ja pilarilla (Olen muualla)
+  const door = require('../server/map.js').nearestDoor(q, lv.org_id, ' alakerta ', 'L-N/33-34');
+  assert.equal(door.label, 'OVI 201'); assert.ok(door.meters > 0); assert.equal(door.level, 'Alakerta');
+  assert.equal(require('../server/map.js').nearestDoor(q, lv.org_id, 'Ei ole', 'J40'), null);
   // Toisen tilaajan tasoa ei voi käyttää eikä nähdä
   await other('POST', '/api/register/customer', { orgName: 'Muu', name: 'M', email: 'km@t.fi', password: 'salasana1' });
   assert.equal((await other('GET', `/api/map/levels/${lv.id}`)).status, 404);
