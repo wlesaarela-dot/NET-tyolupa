@@ -42,7 +42,7 @@ function sortLevels(list) {
 function quickPlaces(orgId) {
   const uniq = (list) => [...new Set(list.map((x) => String(x ?? '').trim()).filter(Boolean))];
   let mapLevels = [];
-  try { mapLevels = q.all(`SELECT name FROM map_levels WHERE org_id=? ORDER BY id`, orgId).map((r) => r.name); } catch { /* kartta ei käytössä */ }
+  try { mapLevels = q.all(`SELECT name FROM map_levels WHERE org_id=? ORDER BY sort, id`, orgId).map((r) => r.name); } catch { /* kartta ei käytössä */ }
   const used = (key, col) => q.all(`SELECT v FROM (SELECT json_extract(checklist, '$.f."info.${key}"') v, id FROM permits WHERE org_id=? AND json_valid(checklist)
       UNION ALL SELECT ${col} v, id FROM alarms WHERE org_id=?) WHERE v IS NOT NULL AND v!='' GROUP BY v ORDER BY COUNT(*) DESC, MAX(id) DESC LIMIT 40`, orgId, orgId).map((r) => r.v);
   // Kartan tasot ovat tehtaan omassa järjestyksessä; muuten järjestetään korkeuden mukaan
