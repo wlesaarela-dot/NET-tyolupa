@@ -1,8 +1,8 @@
 // LOCKOUT service worker: sovelluskuoren välimuisti ja push-ilmoitukset
-const CACHE = 'tyolupa-v5';
+const CACHE = 'tyolupa-v6';
 // Kaikki polut suhteessa service workerin sijaintiin, jotta sovellus toimii myös alipolussa (esim. /NET/)
 const BASE = new URL('./', self.location).pathname;
-const SHELL = ['', 'index.html', 'app.js', 'styles.css', 'icon.svg', 'manifest.webmanifest'].map((p) => BASE + p);
+const SHELL = ['', 'index.html', 'map-geo.js', 'map.js', 'app.js', 'styles.css', 'icon.svg', 'manifest.webmanifest'].map((p) => BASE + p);
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));

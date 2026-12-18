@@ -15,7 +15,8 @@ const must = (s, re, to, label) => { if (!re.test(s)) throw new Error('Muunnos e
 const ICON = 'data:image/svg+xml;base64,' + Buffer.from(pub('icon.svg')).toString('base64');
 
 // --- app.js: selaimen ikkunat omiksi ikkunoiksi, teema omaan attribuuttiin, ei service workeria
-let app = pub('app.js');
+// Tehdaskartta (map-geo.js, map.js) samaan skriptiin ennen app.js:ää; PDF-tuonti ei ole demossa käytössä (kuvat toimivat)
+let app = pub('map-geo.js') + '\n' + pub('map.js') + '\n' + pub('app.js');
 app = app.replace(/(?<![\w.])confirm\(/g, 'await __confirm(').replace(/(?<![\w.])prompt\(/g, 'await __prompt(');
 app = app.replace(/dataset\.theme/g, 'dataset.appTheme').replace(/"icon\.svg"/g, `"${ICON}"`).replace(/onclick="print\(\)"/g, 'onclick="__print()"');
 app = must(app, /if \('serviceWorker' in navigator\) navigator\.serviceWorker\.register\('sw\.js'\)\.catch\(\(\) => \{\}\);/, '', 'sw');

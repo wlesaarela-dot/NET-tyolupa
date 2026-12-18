@@ -30,6 +30,8 @@ Käyttäjälle näkyvä nimi on LOCKOUT. Tekniset tunnukset pysyvät ennallaan: 
 - Kuittaukset: työnjohtajan kuittaus kattaa ryhmän, työntekijän kuittaus vain hänet itsensä.
 - Työkohteen vaaranarviointi ja sähkötyön vaaranarviointi ovat LMRA:ita: jokainen työntekijä tekee omansa ennen työn aloitusta. Sähkötyön LMRA vain sähköalan ammattilaisille.
 - Tulityöluvasta ei lähetetä sähköpostia valvontaan. Todisteena on muuttumaton loki ja suojelun lukuoikeus.
+- Tehdaskartta (`public/map.js`, laskenta `public/map-geo.js`, palvelin `server/map.js`): taso = kerros, jolla oma layout. Sijainti on taso + pilariväli (esim. J17-18); tason nimi ja korkeus ovat vapaata tekstiä ("Kerros 8", "+7,500"). Lupa perii laitteen sijainnin. Lähimmät pisteet haetaan lyhintä reittiä piirrettyjä reittejä pitkin, ei tekoälyllä. Karttaa ylläpitää pääkäyttäjä. Lupa ja tuloste näyttävät vain työkohteen ympäristön.
+- Pilarinumerot luetaan CAD-PDF:n tekstistä (pdf.js, `public/vendor/pdfjs`). Skannatulle kuvalle ruudukko merkitään kahdella klikkauksella.
 - Luvan, NET-tilan ja laitoksen näkymissä on "← Takaisin" (`backBtn`), joka palaa sinne, mistä tultiin.
 
 ## Avoimet kysymykset (kysy Villeltä, älä päätä itse)

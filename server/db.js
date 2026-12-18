@@ -235,6 +235,21 @@ CREATE TABLE IF NOT EXISTS audit_log (
   details TEXT,
   at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- Tehdaskartta: taso (kerros) = layout-kuva + pilariruudukko, reitit ja hätäpisteet (data JSON, public/map-geo.js)
+CREATE TABLE IF NOT EXISTS map_levels (
+  id INTEGER PRIMARY KEY,
+  org_id INTEGER NOT NULL REFERENCES orgs(id),
+  plant_id INTEGER REFERENCES plants(id) ON DELETE SET NULL,
+  name TEXT NOT NULL,              -- asiakkaan oma nimi: Alakerta, Kerros 8, Konetaso
+  elevation TEXT,                  -- korkeus vapaana tekstinä, esim. +7,500
+  sort INTEGER NOT NULL DEFAULT 0,
+  file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,         -- layout kuvana (PNG/JPG)
+  source_file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,  -- alkuperäinen PDF
+  width INTEGER, height INTEGER,
+  data TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `);
 
@@ -259,6 +274,11 @@ addColumn('equipment', 'department_id', 'INTEGER REFERENCES departments(id) ON D
 addColumn('permits', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');
 addColumn('net_forms', 'department_id', 'INTEGER REFERENCES departments(id) ON DELETE SET NULL');
 addColumn('users', 'prefs', "TEXT NOT NULL DEFAULT '{}'");
+// Tehdaskartta: sijainti = taso + pilariväli (esim. J17-18). Lupa perii laitteen sijainnin, jos omaa ei ole.
+addColumn('equipment', 'map_level_id', 'INTEGER REFERENCES map_levels(id) ON DELETE SET NULL');
+addColumn('equipment', 'map_cell', 'TEXT');
+addColumn('permits', 'map_level_id', 'INTEGER REFERENCES map_levels(id) ON DELETE SET NULL');
+addColumn('permits', 'map_cell', 'TEXT');
 // NET-tilan aikataulu: suunniteltu lukitus (alku) ja purku (loppu). Aikataulutettu lista ('scheduled')
 // siirtyy operaattorien tabletille automaattisesti asetetun ajan (netSendLeadMinutes) ennen alkua.
 addColumn('net_forms', 'planned_start', 'TEXT');
