@@ -14,6 +14,7 @@ function cleanData(d) {
   for (const k of ['mx', 'my']) { const v = Number(d.grid?.[k]); if (v > 0 && v < 1000) grid[k] = v; }
   const routes = (Array.isArray(d.routes) ? d.routes.slice(0, 500) : []).map((r) => ({
     k: ['exit', 'side'].includes(r?.k) ? r.k : 'main',
+    ...(Number(r?.w) > 0 ? { w: Math.min(30, Math.max(0.2, Math.round(Number(r.w) * 10) / 10)) } : {}),
     pts: (Array.isArray(r?.pts) ? r.pts.slice(0, 500) : []).map((p) => [num(p?.[0]), num(p?.[1])]).filter((p) => p[0] !== null && p[1] !== null),
   })).filter((r) => r.pts.length >= 2);
   const points = (Array.isArray(d.points) ? d.points.slice(0, 2000) : []).filter((p) => G.TYPES[p?.t])

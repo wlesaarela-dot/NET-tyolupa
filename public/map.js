@@ -71,12 +71,26 @@ function pointSvg(p, s, extra = '') {
     ${p.id ? `<text x="${s * 0.62}" y="${-s * 0.18}" font-size="${s * 0.34}" fill="#111" stroke="#fff" stroke-width="${s * 0.08}" paint-order="stroke" font-family="system-ui,sans-serif">${esc(p.id)}</text>` : ''}</g>`;
 }
 const polyPts = (pts) => pts.map((p) => `${p[0]},${p[1]}`).join(' ');
-function routesSvg(routes, s) {
-  return (routes || []).map((r) => r.k === 'side'
-    ? `<polyline points="${polyPts(r.pts)}" fill="none" stroke="#1A61A8" stroke-width="${s * 0.06}" stroke-linejoin="round" opacity=".6"/>`
-    : r.k === 'exit'
-    ? `<polyline points="${polyPts(r.pts)}" fill="none" stroke="#00824A" stroke-width="${s * 0.16}" stroke-dasharray="${s * 0.5} ${s * 0.25}" stroke-linejoin="round" opacity=".9"/>`
-    : `<polyline points="${polyPts(r.pts)}" fill="none" stroke="#1A61A8" stroke-width="${s * 0.14}" stroke-linejoin="round" opacity=".55"/>`).join('');
+// Reitin oletusleveys metreinä ja leveys kuvapikseleinä (ilman pilarijakoa arvio symbolikoosta)
+const ROUTE_W = { main: 3, side: 1, exit: 1.5 };
+const routeW = (r) => (r.w > 0 ? r.w : ROUTE_W[r.k] || 2);
+const routePx = (w, s, ppm) => Math.max(s * 0.05, ppm ? w * ppm : w * s * 0.06);
+const ROUTE_COLOR = { main: '#00824A', side: '#00824A', exit: '#00824A' };
+function routeSvg(r, s, ppm, extra = '') {
+  const w = routePx(routeW(r), s, ppm), pts = polyPts(r.pts);
+  if (r.k === 'exit') return `<polyline points="${pts}" fill="none" stroke="#00824A" stroke-width="${w}" stroke-dasharray="${Math.max(w * 2, s * 0.5)} ${Math.max(w, s * 0.25)}" stroke-linejoin="round" opacity=".85" ${extra}/>`;
+  // Pääkulkureitti läpikuultavana kaistana, jonka keskellä ohut viiva
+  return `<polyline points="${pts}" fill="none" stroke="#00824A" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="square" opacity="${r.k === 'side' ? '.18' : '.32'}" ${extra}/>`
+    + `<polyline points="${pts}" fill="none" stroke="#00824A" stroke-width="${s * (r.k === 'side' ? 0.04 : 0.06)}" stroke-linejoin="round" opacity="${r.k === 'side' ? '.6' : '.9'}"/>`;
+}
+// Pieni esikuva paletteihin: pääreitti leveä kaista, muu kulkureitti kapea, hätäpoistuminen katkoviiva
+function routeLegend(k) {
+  const line = k === 'exit' ? '<line x1="2" y1="6" x2="38" y2="6" stroke="#00824A" stroke-width="3" stroke-dasharray="6 3"/>'
+    : `<line x1="2" y1="6" x2="38" y2="6" stroke="#00824A" stroke-width="${k === 'side' ? 4 : 10}" opacity="${k === 'side' ? '.25' : '.35'}"/><line x1="2" y1="6" x2="38" y2="6" stroke="#00824A" stroke-width="${k === 'side' ? 1 : 1.6}"/>`;
+  return `<svg viewBox="0 0 40 12" width="40" height="12">${line}</svg>`;
+}
+function routesSvg(routes, s, ppm) {
+  return (routes || []).map((r) => routeSvg(r, s, ppm)).join('');
 }
 function gridSvg(grid, s, box) {
   if (!grid?.x?.length && !grid?.y?.length) return '';
@@ -187,7 +201,7 @@ async function viewMapLevel(id, query) {
   const d = l.data;
   d.grid ||= { x: [], y: [] }; d.routes ||= []; d.points ||= [];
   const S = symSize(l), W = l.width || 2000, H = l.height || 1000;
-  const st = { vb: [0, 0, W, H], tool: isAdmin() ? query.tool || 'view' : 'view', sub: 'point', ptype: 'shower', rkind: 'main', draft: [], gridStep: null, showGrid: query.tool === 'grid', test: query.cell || '', undo: [], dirty: false };
+  const st = { vb: [0, 0, W, H], tool: isAdmin() ? query.tool || 'view' : 'view', sub: 'point', ptype: 'shower', rkind: 'main', rw: { ...ROUTE_W }, sel: null, hover: null, shift: false, draft: [], gridStep: null, showGrid: query.tool === 'grid', test: query.cell || '', undo: [], dirty: false };
   const T = MG().TYPES;
   const toolBtn = (k, label) => `<button type="button" class="btn small ${st.tool === k ? 'primary' : ''}" data-tool="${k}">${label}</button>`;
   main(`${backBtn('#/maps')}
@@ -231,15 +245,17 @@ async function viewMapLevel(id, query) {
     const rect = st.test ? MG().cellRect(d.grid, st.test) : null;
     let near = null;
     if (rect) near = MG().nearestByType(d, { x: rect.cx, y: rect.cy });
-    let out = routesSvg(d.routes, S);
+    let out = routesSvg(d.routes, S, ppm);
+    const selR = st.sub === 'select' && st.sel !== null ? d.routes[st.sel] : null;
+    if (selR) out += `<polyline points="${polyPts(selR.pts)}" fill="none" stroke="#DE1F1A" stroke-width="${S * 0.12}" stroke-dasharray="${S * 0.25} ${S * 0.15}"/>${selR.pts.map((q) => `<circle cx="${q[0]}" cy="${q[1]}" r="${S * 0.16}" fill="#DE1F1A"/>`).join('')}`;
     if (near?.exit2) out += pathSvg(near.exit2.path, S, true);
     if (near?.exit) out += pathSvg(near.exit.path, S);
     const hot = new Set(Object.values(near || {}).map((n) => n.target));
     out += d.points.map((p) => pointSvg(p, S, hot.has(p) ? `<circle r="${S * 0.95}" fill="none" stroke="#1A61A8" stroke-width="${S * 0.12}"/>` : '')).join('');
     if (rect) out += workSvg(rect, S);
-    if (st.draft.length) out += `<polyline points="${polyPts(st.draft)}" fill="none" stroke="${st.rkind === 'exit' ? '#00824A' : '#1A61A8'}" stroke-width="${S * (st.rkind === 'side' ? 0.08 : 0.18)}" stroke-dasharray="${S * 0.3}"/>${st.draft.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="${S * 0.18}" fill="#C8102E"/>`).join('')}`;
+    out += draftSvg();
     if (st.showGrid || st.tool === 'grid') out += gridSvg(d.grid, S, st.vb);
-    ov.innerHTML = out;
+    ov.innerHTML = out + '<g id="mprev"></g>';
     drawBar();
     renderResult(rect, near);
   }
@@ -296,12 +312,38 @@ async function viewMapLevel(id, query) {
     } else if (MAP_TABS[st.tool]) {
       const tab = MAP_TABS[st.tool];
       const kinds = (tab.kinds || []).map((k) => `<button type="button" class="pal ${st.sub === 'route' && st.rkind === k ? 'on' : ''}" data-rk="${k}">
-        <svg viewBox="0 0 40 12" width="40" height="12"><line x1="2" y1="6" x2="38" y2="6" stroke="${k === 'exit' ? '#00824A' : '#1A61A8'}" stroke-width="${k === 'side' ? 2 : 5}" ${k === 'exit' ? 'stroke-dasharray="6 3"' : ''}/></svg> Piirrä: ${esc(MG().ROUTE_KINDS[k])}</button>`).join('');
+        ${routeLegend(k)} Piirrä: ${esc(MG().ROUTE_KINDS[k])}</button>`).join('');
       const types = (tab.types || []).map((k) => `<button type="button" class="pal ${st.sub === 'point' && st.ptype === k ? 'on' : ''}" draggable="true" data-pt="${k}">${pointLegend(k)} ${esc(T[k].label)}</button>`).join('');
-      box.innerHTML = `<div class="palette">${kinds}${types}${tab.kinds ? '<button type="button" class="btn small primary" id="rdone">Viiva valmis</button><button type="button" class="btn small" id="rcancel">Peru viiva</button><button type="button" class="btn small danger" id="rclear">Tyhjennä tämän välilehden reitit</button>' : ''}</div>
+      const selBtn = tab.kinds ? `<button type="button" class="pal ${st.sub === 'select' ? 'on' : ''}" id="rsel">☝ Valitse viiva</button>` : '';
+      const selR = st.sub === 'select' && st.sel !== null ? d.routes[st.sel] : null;
+      // Leveys: piirrettävälle viivalle tai valitulle viivalle
+      const wKind = selR ? selR.k : st.rkind, wVal = selR ? routeW(selR) : st.rw[st.rkind];
+      const widthRow = tab.kinds && (st.sub === 'route' || selR) ? `<div class="mwidth"><label for="rw">Leveys${selR ? ' (valittu viiva)' : ''}</label>
+        <input type="range" id="rw" min="0.5" max="10" step="0.5" value="${wVal}"><output id="rwo">${String(wVal).replace('.', ',')} m</output>
+        ${ppm ? '' : '<span class="muted small">Anna pilarijako metreinä Ruudukko-välilehdellä, niin leveys vastaa metrejä.</span>'}</div>` : '';
+      const selRow = tab.kinds && st.sub === 'select' ? (selR ? `<div class="palette">Valittu viiva on: ${tab.kinds.map((k) => `<button type="button" class="pal ${selR.k === k ? 'on' : ''}" data-setk="${k}">${esc(MG().ROUTE_KINDS[k])}</button>`).join('')}
+          ${tab.kinds.includes('main') && !tab.kinds.includes('exit') ? '<button type="button" class="pal" data-setk="exit">Hätäpoistumisreitti (vihreä)</button>' : ''}
+          ${tab.kinds.includes('exit') ? '<button type="button" class="pal" data-setk="main">Pääkulkureitti</button>' : ''}
+          <button type="button" class="btn small danger" id="rseldel">Poista viiva</button></div>`
+        : '<p class="hint">Klikkaa kartalta viivaa, jonka tyyppiä tai leveyttä haluat muuttaa.</p>') : '';
+      box.innerHTML = `<div class="palette">${kinds}${selBtn}${types}${tab.kinds ? '<button type="button" class="btn small primary" id="rdone">Viiva valmis</button><button type="button" class="btn small" id="rcancel">Peru viiva</button><button type="button" class="btn small danger" id="rclear">Tyhjennä tämän välilehden reitit</button>' : ''}</div>
+        ${widthRow}${selRow}
         <p class="hint">${tab.types ? 'Raahaa kohde kartalle tai valitse se ja klikkaa paikka. Olemassa olevaa pistettä voi raahata. Klikkaa pistettä muuttaaksesi tunnusta tai lisätietoa (esim. ovityyppi). ' : ''}
-          ${tab.kinds ? 'Viiva: klikkaa kulmat järjestyksessä ja paina Viiva valmis (tai Enter). Aloita tai lopeta viiva toisen reitin päälle, niin reitit yhdistyvät. ' : ''}${tab.help || ''}</p>`;
-      $$('[data-rk]', box).forEach((b) => b.onclick = () => { st.sub = 'route'; st.rkind = b.dataset.rk; toolPanel(); draw(); });
+          ${tab.kinds ? 'Viiva: klikkaa kulmat järjestyksessä ja paina Viiva valmis (tai Enter). Viiva lukittuu 45° ja 90° kulmiin; Shift pakottaa lukituksen ja Alt piirtää vapaasti. Aloita tai lopeta viiva toisen reitin päälle, niin reitit yhdistyvät. Valitse viiva -työkalulla voit jälkikäteen vaihtaa viivan tyypin tai leveyden. ' : ''}${tab.help || ''}</p>`;
+      $$('[data-rk]', box).forEach((b) => b.onclick = () => { st.sub = 'route'; st.rkind = b.dataset.rk; st.sel = null; toolPanel(); draw(); });
+      $('#rsel')?.addEventListener('click', () => { if (st.draft.length) finishRoute(); st.sub = 'select'; st.sel = null; toolPanel(); draw(); });
+      const rw = $('#rw');
+      if (rw) {
+        let snapped = false;
+        rw.oninput = () => {
+          const v = Number(rw.value);
+          $('#rwo').textContent = `${String(v).replace('.', ',')} m`;
+          if (selR) { if (!snapped) { snapshot(); snapped = true; } selR.w = v; } else st.rw[wKind] = v;
+          draw();
+        };
+      }
+      $$('[data-setk]', box).forEach((b) => b.onclick = () => { snapshot(); selR.k = b.dataset.setk; if (!tab.kinds.includes(selR.k)) st.sel = null; toast(`Viiva on nyt: ${MG().ROUTE_KINDS[b.dataset.setk]}. Muista tallentaa.`, 'success'); toolPanel(); draw(); });
+      $('#rseldel')?.addEventListener('click', () => { snapshot(); d.routes.splice(st.sel, 1); st.sel = null; toolPanel(); draw(); });
       $$('[data-pt]', box).forEach((b) => {
         b.onclick = () => { if (st.draft.length) finishRoute(); st.sub = 'point'; st.ptype = b.dataset.pt; toolPanel(); };
         b.ondragstart = (e) => { e.dataTransfer.setData('text/plain', b.dataset.pt); e.dataTransfer.effectAllowed = 'copy'; };
@@ -316,6 +358,39 @@ async function viewMapLevel(id, query) {
       box.innerHTML = '<p class="hint">Klikkaa poistettavaa pistettä tai reittiä. Kumoa-painike palauttaa poiston.</p>';
     } else box.innerHTML = '<p class="hint">Vedä karttaa hiirellä tai sormella, ja lähennä rullalla tai nipistämällä. Valitse yläpuolelta työkalu muokkausta varten.</p>';
   }
+  // Keskeneräinen viiva katkoviivana oikealla leveydellä ja kulmapisteet
+  function draftSvg() {
+    if (!st.draft.length) return '';
+    const w = routePx(st.rw[st.rkind], S, ppm), c = ROUTE_COLOR[st.rkind];
+    return `<polyline points="${polyPts(st.draft)}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linejoin="round" opacity=".35"/>
+      <polyline points="${polyPts(st.draft)}" fill="none" stroke="${c}" stroke-width="${S * 0.08}" stroke-dasharray="${S * 0.3} ${S * 0.2}"/>
+      ${st.draft.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="${S * 0.18}" fill="#C8102E"/>`).join('')}`;
+  }
+  // Kumilanka viimeisestä pisteestä hiireen, kulmalukitus näkyy heti
+  function drawPreview() {
+    const g = $('#mprev');
+    if (!g) return;
+    const last = st.draft[st.draft.length - 1];
+    if (!last || !st.hover || st.sub !== 'route') { g.innerHTML = ''; return; }
+    const q = snap(st.hover), w = routePx(st.rw[st.rkind], S, ppm), c = ROUTE_COLOR[st.rkind];
+    const ang = Math.round(Math.atan2(-(q[1] - last[1]), q[0] - last[0]) * 180 / Math.PI);
+    const len = Math.hypot(q[0] - last[0], q[1] - last[1]);
+    g.innerHTML = `<line x1="${last[0]}" y1="${last[1]}" x2="${q[0]}" y2="${q[1]}" stroke="${c}" stroke-width="${w}" opacity=".2" stroke-linecap="square"/>
+      <line x1="${last[0]}" y1="${last[1]}" x2="${q[0]}" y2="${q[1]}" stroke="${c}" stroke-width="${S * 0.07}" stroke-dasharray="${S * 0.3} ${S * 0.2}"/>
+      <circle cx="${q[0]}" cy="${q[1]}" r="${S * 0.2}" fill="none" stroke="#C8102E" stroke-width="${S * 0.06}"/>
+      <text x="${q[0] + S * 0.4}" y="${q[1] - S * 0.4}" font-size="${S * 0.42}" fill="#111" stroke="#fff" stroke-width="${S * 0.1}" paint-order="stroke" font-family="system-ui,sans-serif">${(ang + 360) % 360}°${ppm ? ` · ${Math.round(len / ppm)} m` : ''}</text>`;
+  }
+  function routeAt(p) {
+    let best = null;
+    d.routes.forEach((r, ri) => { for (let i = 1; i < r.pts.length; i++) {
+      const a = r.pts[i - 1], b = r.pts[i], vx = b[0] - a[0], vy = b[1] - a[1], L = vx * vx + vy * vy;
+      const t = L ? Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L)) : 0;
+      const dd = Math.hypot(a[0] + t * vx - p[0], a[1] + t * vy - p[1]);
+      const tol = Math.max(S * 0.6, routePx(routeW(r), S, ppm) / 2);
+      if (dd <= tol && (!best || dd < best.d)) best = { d: dd, ri };
+    } });
+    return best ? best.ri : null;
+  }
   // Piirron ohje ja Viiva valmis -painike kartan päällä
   function drawBar() {
     const bar = $('#mdraw');
@@ -325,12 +400,12 @@ async function viewMapLevel(id, query) {
     if (!on) return;
     const n = st.draft.length, name = MG().ROUTE_KINDS[st.rkind].toLowerCase();
     bar.innerHTML = n === 0 ? `Piirrä ${esc(name)}: klikkaa reitin alkupiste kartalta.`
-      : n === 1 ? `Klikkaa seuraava kulma. <button type="button" class="btn small" data-dr="cancel">Peru</button>`
+      : n === 1 ? `Klikkaa seuraava kulma. Viiva lukittuu 45° ja 90° kulmiin, Shift pakottaa lukituksen, Alt piirtää vapaasti. <button type="button" class="btn small" data-dr="cancel">Peru</button>`
       : `${n} pistettä. Jatka klikkaamalla tai lopeta: <button type="button" class="btn small primary" data-dr="done">✔ Viiva valmis</button> <button type="button" class="btn small" data-dr="cancel">Peru</button> <span class="muted small">(myös Enter, tuplaklikkaus tai klikkaus viimeiseen pisteeseen)</span>`;
     $$('[data-dr]', bar).forEach((b) => b.onclick = (e) => { e.stopPropagation(); if (b.dataset.dr === 'done') finishRoute(); else { st.draft = []; draw(); } });
   }
   function finishRoute() {
-    if (st.draft.length >= 2) { snapshot(); d.routes.push({ k: st.rkind, pts: st.draft }); toast(`${MG().ROUTE_KINDS[st.rkind]} lisätty. Muista tallentaa.`, 'success'); }
+    if (st.draft.length >= 2) { snapshot(); d.routes.push({ k: st.rkind, w: st.rw[st.rkind], pts: st.draft }); toast(`${MG().ROUTE_KINDS[st.rkind]} lisätty. Muista tallentaa.`, 'success'); }
     st.draft = []; draw();
   }
   // Napsautus olemassa olevaan reittiin, jotta viivat yhdistyvät verkoksi
@@ -348,10 +423,20 @@ async function viewMapLevel(id, query) {
       const q = [a[0] + t * vx, a[1] + t * vy], dd = Math.hypot(q[0] - p[0], q[1] - p[1]);
       if (dd <= tol && (!best || dd < best.d)) best = { d: dd, q };
     }
-    // Suorat kulmat: lähes vaaka- tai pystysuora jatko suoristetaan
-    const q = best ? best.q.map((v) => Math.round(v * 10) / 10) : p;
+    // Kulmalukitus: jatko lukittuu 45°:n monikertoihin (0, 45, 90 …), kun suunta on lähellä.
+    // Shift lukitsee aina lähimpään, Alt piirtää vapaasti.
+    const q = best ? best.q.map((v) => Math.round(v * 10) / 10) : [...p];
     const last = st.draft[st.draft.length - 1];
-    if (!best && last) { if (Math.abs(q[0] - last[0]) < S * 0.4) q[0] = last[0]; if (Math.abs(q[1] - last[1]) < S * 0.4) q[1] = last[1]; }
+    if (!best && last && !st.alt) {
+      const dx = q[0] - last[0], dy = q[1] - last[1], len = Math.hypot(dx, dy);
+      if (len > 0) {
+        const a = Math.atan2(dy, dx), step = Math.PI / 4, a2 = Math.round(a / step) * step;
+        if (st.shift || Math.abs(a - a2) < (10 * Math.PI) / 180) {
+          const L = dx * Math.cos(a2) + dy * Math.sin(a2);
+          q[0] = Math.round((last[0] + L * Math.cos(a2)) * 10) / 10; q[1] = Math.round((last[1] + L * Math.sin(a2)) * 10) / 10;
+        }
+      }
+    }
     return q;
   }
   const pointAt = (p) => d.points.find((x) => Math.hypot(x.x - p[0], x.y - p[1]) <= S * 0.7);
@@ -379,6 +464,10 @@ async function viewMapLevel(id, query) {
         addPoint(st.ptype, p);
       }
       draw(); renderPoints();
+    } else if (tab?.kinds && st.sub === 'select') {
+      const ri = routeAt(p);
+      st.sel = ri !== null && tab.kinds.includes(d.routes[ri].k) ? ri : null;
+      toolPanel(); draw();
     } else if (tab?.kinds && st.sub === 'route') {
       const q = snap(p), last = st.draft[st.draft.length - 1];
       // Klikkaus viimeisen pisteen päälle päättää viivan
@@ -387,14 +476,8 @@ async function viewMapLevel(id, query) {
     } else if (st.tool === 'erase') {
       const hit = pointAt(p);
       if (hit) { snapshot(); d.points.splice(d.points.indexOf(hit), 1); draw(); renderPoints(); return; }
-      let best = null;
-      d.routes.forEach((r, ri) => { for (let i = 1; i < r.pts.length; i++) {
-        const a = r.pts[i - 1], b = r.pts[i], vx = b[0] - a[0], vy = b[1] - a[1], L = vx * vx + vy * vy;
-        const t = L ? Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L)) : 0;
-        const dd = Math.hypot(a[0] + t * vx - p[0], a[1] + t * vy - p[1]);
-        if (dd <= S * 0.6 && (!best || dd < best.d)) best = { d: dd, ri };
-      } });
-      if (best) { snapshot(); d.routes.splice(best.ri, 1); draw(); }
+      const ri = routeAt(p);
+      if (ri !== null) { snapshot(); d.routes.splice(ri, 1); draw(); }
     }
   }
 
@@ -410,6 +493,10 @@ async function viewMapLevel(id, query) {
   });
   function pinchState() { const [a, b] = [...ptrs.values()]; return { dist: Math.hypot(a[0] - b[0], a[1] - b[1]), mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], vb: [...st.vb] }; }
   svg.addEventListener('pointermove', (ev) => {
+    if (st.draft.length && (!drag || !drag.moved)) {
+      st.hover = toImg(ev); st.shift = ev.shiftKey; st.alt = ev.altKey;
+      if (!st.praf) st.praf = requestAnimationFrame(() => { st.praf = 0; drawPreview(); });
+    }
     if (!drag || !ptrs.has(ev.pointerId)) return;
     ptrs.set(ev.pointerId, [ev.clientX, ev.clientY]);
     const r = svg.getBoundingClientRect(), k = Math.max(drag.vb[2] / r.width, drag.vb[3] / r.height);
@@ -428,6 +515,7 @@ async function viewMapLevel(id, query) {
   });
   svg.addEventListener('pointerup', (ev) => {
     ptrs.delete(ev.pointerId);
+    st.shift = ev.shiftKey; st.alt = ev.altKey;
     if (drag && !drag.moved && ptrs.size === 0) onClick(toImg(ev));
     if (drag?.pt && drag.moved) { draw(); renderPoints(); }
     if (ptrs.size === 0) { drag = null; if (st.showGrid || st.tool === 'grid') draw(); }
@@ -456,7 +544,7 @@ async function viewMapLevel(id, query) {
   $('#mtest').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
   $$('[data-tool]').forEach((b) => b.onclick = () => {
     if (st.draft.length) finishRoute();
-    st.tool = b.dataset.tool; st.gridStep = null; hint('');
+    st.tool = b.dataset.tool; st.gridStep = null; st.sel = null; hint('');
     const tab = MAP_TABS[st.tool];
     if (tab) {
       st.sub = tab.kinds && !tab.types ? 'route' : 'point';
@@ -488,7 +576,13 @@ async function viewMapLevel(id, query) {
     if (!document.body.contains(svg)) return document.removeEventListener('keydown', onKey);
     if (e.target.closest?.('input,textarea,select')) return;
     if (e.key === 'Enter' && st.draft.length) finishRoute();
-    if (e.key === 'Escape') { st.draft = []; st.gridStep = null; hint(''); draw(); }
+    if (e.key === 'Escape') { st.draft = []; st.gridStep = null; st.sel = null; hint(''); toolPanel(); draw(); }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && st.sub === 'select' && st.sel !== null) { e.preventDefault(); snapshot(); d.routes.splice(st.sel, 1); st.sel = null; toolPanel(); draw(); }
+    if (e.key === 'Shift' || e.key === 'Alt') { st.shift = e.shiftKey; st.alt = e.altKey; drawPreview(); }
+  });
+  document.addEventListener('keyup', function onKeyUp(e) {
+    if (!document.body.contains(svg)) return document.removeEventListener('keyup', onKeyUp);
+    if (e.key === 'Shift' || e.key === 'Alt') { st.shift = e.shiftKey; st.alt = e.altKey; drawPreview(); }
   });
   $('#mpts').addEventListener('click', (e) => { const b = e.target.closest('[data-pdel]'); if (!b) return; snapshot(); d.points.splice(Number(b.dataset.pdel), 1); draw(); renderPoints(); });
   $('#mimpfile')?.addEventListener('change', async (e) => {
@@ -523,7 +617,7 @@ async function viewMapLevel(id, query) {
 }
 // Turvallisuuseditorin välilehdet: mitä kullakin välilehdellä piirretään (kinds) ja mitä pisteitä raahataan (types)
 const MAP_TABS = {
-  routes: { label: '〰 Kulkureitit', kinds: ['main', 'side'], help: 'Pääkulkureitit paksulla viivalla, oikotiet ja muut kulut kapealla.' },
+  routes: { label: '〰 Kulkureitit', kinds: ['main', 'side'], help: 'Pääkulkureitit piirretään leveänä vihreänä kaistana, epävirallisemmat kulkureitit (oikotiet, joista silti pääsee) kapeampana. Asiakkaan layoutissa ei ole valmiita reittejä, vaan ne piirretään tässä.' },
   exits: { label: '🚪 Hätäpoistuminen ja ovet', kinds: ['exit'], types: ['exit', 'stairs', 'assembly'], help: 'Vie hätäpoistumisreitti uloskäytävän tai portaan pisteeseen asti. Ovityypin (henkilökäyntiovi, nostoovi) voi kirjoittaa lisätietoon.' },
   fire: { label: '🔥 Palolaitteet', types: ['alarm', 'extinguisher', 'hydrant'] },
   aid: { label: '✚ Ensiapu ja hätäsuihkut', types: ['shower', 'eyewash', 'firstaid', 'aed'] },
@@ -589,7 +683,7 @@ async function mountPermitMap(p) {
   const hot = new Set(Object.values(near).map((n) => n.target));
   const svg = `<svg class="pmapsvg" xmlns="http://www.w3.org/2000/svg" viewBox="${vb.join(' ')}" preserveAspectRatio="xMidYMid meet">
     ${l.file_id ? `<image href="${mapImg(l)}" x="0" y="0" width="${l.width}" height="${l.height}"/>` : ''}
-    ${routesSvg(d.routes.filter((r) => r.k === 'exit'), S)}${near.exit2 ? pathSvg(near.exit2.path, S, true) : ''}${near.exit ? pathSvg(near.exit.path, S) : ''}
+    ${routesSvg(d.routes.filter((r) => r.k === 'exit'), S, ppm)}${near.exit2 ? pathSvg(near.exit2.path, S, true) : ''}${near.exit ? pathSvg(near.exit.path, S) : ''}
     ${d.points.map((pt) => pointSvg(pt, S, hot.has(pt) ? `<circle r="${S * 0.95}" fill="none" stroke="#1A61A8" stroke-width="${S * 0.12}"/>` : '')).join('')}
     ${gridSvg(d.grid, S, vb)}${workSvg(rect, S)}</svg>`;
   box.innerHTML = `${head}<div class="pmapgrid"><div>${svg}

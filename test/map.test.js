@@ -121,11 +121,12 @@ test('tasot, luvan sijainti laitteelta ja urakoitsijan pääsy karttaan', async 
   // Vain pääkäyttäjä ylläpitää karttaa
   assert.equal((await sup('POST', '/api/map/levels', { name: 'X' })).status, 403);
   let r = await admin('POST', '/api/map/levels', { name: 'Alakerta', elevation: '+0,000', plant_id: plant.id, file_id: img.id, width: 7400, height: 600,
-    data: { grid, routes: [{ k: 'main', pts: [[100, 200], [7300, 200], ['x', 1]] }, { k: 'bogus', pts: [[1, 1]] }], points: [{ t: 'shower', id: 'HS-01', x: 900, y: 190 }, { t: 'hack', x: 1, y: 1 }] } });
+    data: { grid, routes: [{ k: 'main', w: 99, pts: [[100, 200], [7300, 200], ['x', 1]] }, { k: 'bogus', pts: [[1, 1]] }], points: [{ t: 'shower', id: 'HS-01', x: 900, y: 190 }, { t: 'hack', x: 1, y: 1 }] } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const lv = r.body;
   assert.equal(lv.data.routes.length, 1, 'virheelliset reitit siivotaan');
   assert.equal(lv.data.routes[0].pts.length, 2);
+  assert.equal(lv.data.routes[0].w, 30, 'reitin leveys rajataan');
   assert.deepEqual(lv.data.points.map((p) => p.t), ['shower']);
   r = await admin('PUT', `/api/map/levels/${lv.id}`, { data: { ...lv.data, points: [...lv.data.points, { t: 'exit', id: 'OVI 201', x: 1300, y: 560 }] } });
   assert.equal(r.body.data.points.length, 2);
