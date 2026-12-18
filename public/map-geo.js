@@ -24,7 +24,7 @@
   };
   // Lupanäkymässä näytettävät lähimmät pisteet tässä järjestyksessä
   const NEAREST = ['exit', 'shower', 'eyewash', 'firstaid', 'aed', 'alarm', 'hydrant', 'extinguisher'];
-  const ROUTE_KINDS = { main: 'Pääkulkureitti', exit: 'Hätäpoistumisreitti' };
+  const ROUTE_KINDS = { main: 'Pääkulkureitti', side: 'Oikotie tai muu kulkureitti', exit: 'Hätäpoistumisreitti' };
 
   const norm = (s) => String(s ?? '').trim().toUpperCase();
   const avg = (a) => a.reduce((s, v) => s + v, 0) / a.length;
@@ -236,8 +236,10 @@
       let viaStairs = false;
       if (t === 'exit' && !cands.length) { cands = points.filter((p) => p.t === 'stairs'); viaStairs = cands.length > 0; }
       if (!cands.length) continue;
-      const best = nearestAlong(data.routes, from, cands)[0];
-      out[t] = { ...best, viaStairs };
+      const all = nearestAlong(data.routes, from, cands);
+      out[t] = { ...all[0], viaStairs };
+      // Poistumisteitä voi olla useita: toiseksi lähin näytetään varareittinä
+      if (t === 'exit' && all[1]) out.exit2 = { ...all[1], viaStairs };
     }
     return out;
   }

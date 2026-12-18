@@ -39,11 +39,11 @@ const boardFn = `window.__BOARD_HTML = ${JSON.stringify(bHtml)};\nwindow.__board
 await esbuild.transform(boardFn, { loader: 'js' });
 
 // --- palvelin + demon ajonaikainen osa
-const build = crypto.createHash('sha1').update(fs.readFileSync(path.join(root, 'server', 'db.js'))).update(fs.readFileSync(path.join(root, 'server', 'seed.js'))).update(fs.readFileSync(path.join(here, 'src', 'seed-extra.js'))).digest('hex').slice(0, 10);
+const build = crypto.createHash('sha1').update(fs.readFileSync(path.join(root, 'server', 'db.js'))).update(fs.readFileSync(path.join(root, 'server', 'seed.js'))).update(fs.readFileSync(path.join(here, 'src', 'seed-extra.js'))).update(fs.readFileSync(path.join(here, 'src', 'map-demo.json'))).digest('hex').slice(0, 10);
 const alias = { 'node:sqlite': shim('node-sqlite.js'), express: shim('express.js'), multer: shim('multer.js'), crypto: shim('crypto.js'), 'web-push': shim('web-push.js'), fs: shim('fs.js'), path: shim('path.js') };
 const out = await esbuild.build({
   entryPoints: [path.join(here, 'src', 'entry.js')], bundle: true, write: false, format: 'iife', platform: 'browser', target: 'es2022', minify: true, legalComments: 'none',
-  alias, inject: [shim('globals.js')], loader: { '.wasm': 'binary' },
+  alias, inject: [shim('globals.js')], loader: { '.wasm': 'binary', '.png': 'binary' },
   define: { 'require.main': 'undefined', 'globalThis.__DEMO_BUILD': JSON.stringify(build) },
   logLevel: 'warning',
 });

@@ -13,7 +13,7 @@ function cleanData(d) {
   const grid = { x: axes(d.grid?.x), y: axes(d.grid?.y) };
   for (const k of ['mx', 'my']) { const v = Number(d.grid?.[k]); if (v > 0 && v < 1000) grid[k] = v; }
   const routes = (Array.isArray(d.routes) ? d.routes.slice(0, 500) : []).map((r) => ({
-    k: r?.k === 'exit' ? 'exit' : 'main',
+    k: ['exit', 'side'].includes(r?.k) ? r.k : 'main',
     pts: (Array.isArray(r?.pts) ? r.pts.slice(0, 500) : []).map((p) => [num(p?.[0]), num(p?.[1])]).filter((p) => p[0] !== null && p[1] !== null),
   })).filter((r) => r.pts.length >= 2);
   const points = (Array.isArray(d.points) ? d.points.slice(0, 2000) : []).filter((p) => G.TYPES[p?.t])
@@ -117,3 +117,31 @@ module.exports = function mountMap(api, h) {
   return { checkLevel, permitMap, canReadMapFile, isCustomer };
 };
 module.exports.cleanData = cleanData;
+
+/**
+ * Luvan lähimmät turvapisteet kartalta (myös Hälytä apua -näkymälle). Sijainti: luvan map_level_id + map_cell,
+ * tai laitteelta peritty. Palauttaa null, jos sijaintia ei ole tai pilariväliä ei löydy ruudukosta.
+ * items: [{ key, type, label, id, note, cell, meters, via_routes }] järjestyksessä exit, exit2, shower, eyewash, firstaid, aed, alarm, hydrant, extinguisher.
+ */
+function nearestForPermit(q, p) {
+  let levelId = p.map_level_id, cell = p.map_cell;
+  if (!levelId && p.equipment_id) {
+    const e = q.get(`SELECT map_level_id, map_cell FROM equipment WHERE id=?`, p.equipment_id);
+    if (e?.map_level_id) { levelId = e.map_level_id; cell = cell || e.map_cell; }
+  }
+  const l = levelId && q.get(`SELECT id,name,elevation,data FROM map_levels WHERE id=?`, levelId);
+  if (!l) return null;
+  const d = JSON.parse(l.data || '{}');
+  const rect = G.cellRect(d.grid, cell);
+  if (!rect) return null;
+  const near = G.nearestByType(d, { x: rect.cx, y: rect.cy });
+  const ppm = G.pxPerMeter(d.grid);
+  const keys = G.NEAREST.flatMap((t) => (t === 'exit' ? ['exit', 'exit2'] : [t]));
+  const items = keys.filter((k) => near[k]).map((k) => {
+    const n = near[k], t = n.target;
+    return { key: k, type: t.t, label: k === 'exit2' ? 'Toinen poistumistie' : k === 'exit' ? (n.viaStairs ? 'Poistuminen portaan kautta' : 'Hätäpoistumistie') : G.TYPES[t.t].label,
+      id: t.id, note: t.n || '', cell: G.cellLabel(d.grid, t.x, t.y), meters: ppm ? Math.round(n.dist / ppm) : null, via_routes: n.viaRoutes };
+  });
+  return { level: { id: l.id, name: l.name, elevation: l.elevation }, cell, items };
+}
+module.exports.nearestForPermit = nearestForPermit;

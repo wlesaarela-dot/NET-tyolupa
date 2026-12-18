@@ -141,6 +141,13 @@ test('tasot, luvan sijainti laitteelta ja urakoitsijan pääsy karttaan', async 
   p = (await admin('PUT', `/api/permits/${p.id}`, { map_level_id: lv.id, map_cell: 'L-N/33-34' })).body;
   assert.deepEqual([p.map.cell, p.map.inherited], ['L-N/33-34', false]);
 
+  // Palvelimen apufunktio lähimmille pisteille (Hälytä apua -näkymä)
+  const { q } = require('../server/db.js');
+  const nf = require('../server/map.js').nearestForPermit(q, q.get(`SELECT * FROM permits WHERE id=?`, p.id));
+  assert.equal(nf.level.name, 'Alakerta');
+  assert.deepEqual(nf.items.map((i) => i.key), ['exit', 'shower']);
+  assert.equal(nf.items[0].id, 'OVI 201');
+  assert.ok(nf.items[0].meters > 0);
   // Toisen tilaajan tasoa ei voi käyttää eikä nähdä
   await other('POST', '/api/register/customer', { orgName: 'Muu', name: 'M', email: 'km@t.fi', password: 'salasana1' });
   assert.equal((await other('GET', `/api/map/levels/${lv.id}`)).status, 404);

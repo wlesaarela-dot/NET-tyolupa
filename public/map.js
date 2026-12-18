@@ -72,7 +72,9 @@ function pointSvg(p, s, extra = '') {
 }
 const polyPts = (pts) => pts.map((p) => `${p[0]},${p[1]}`).join(' ');
 function routesSvg(routes, s) {
-  return (routes || []).map((r) => r.k === 'exit'
+  return (routes || []).map((r) => r.k === 'side'
+    ? `<polyline points="${polyPts(r.pts)}" fill="none" stroke="#1A61A8" stroke-width="${s * 0.06}" stroke-linejoin="round" opacity=".6"/>`
+    : r.k === 'exit'
     ? `<polyline points="${polyPts(r.pts)}" fill="none" stroke="#00824A" stroke-width="${s * 0.16}" stroke-dasharray="${s * 0.5} ${s * 0.25}" stroke-linejoin="round" opacity=".9"/>`
     : `<polyline points="${polyPts(r.pts)}" fill="none" stroke="#1A61A8" stroke-width="${s * 0.14}" stroke-linejoin="round" opacity=".55"/>`).join('');
 }
@@ -91,8 +93,10 @@ function workSvg(rect, s) {
     <circle cx="${rect.cx}" cy="${rect.cy}" r="${s * 0.32}" fill="#1A61A8" stroke="#fff" stroke-width="${s * 0.07}"/>
     <text x="${rect.cx}" y="${rect.y1 - s * 0.25}" font-size="${s * 0.45}" text-anchor="middle" font-weight="800" fill="#1A61A8" stroke="#fff" stroke-width="${s * 0.1}" paint-order="stroke" font-family="system-ui,sans-serif">TYÖKOHDE</text>`;
 }
-function pathSvg(path, s) {
+function pathSvg(path, s, alt = false) {
   const id = 'arr' + Math.random().toString(36).slice(2, 7);
+  if (alt) return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#00824A"/></marker></defs>
+    <polyline points="${polyPts(path)}" fill="none" stroke="#00824A" stroke-width="${s * 0.16}" stroke-dasharray="${s * 0.12} ${s * 0.22}" stroke-linecap="round" stroke-linejoin="round" opacity=".85" marker-end="url(#${id})"/>`;
   return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#00824A"/></marker></defs>
     <polyline points="${polyPts(path)}" fill="none" stroke="#fff" stroke-width="${s * 0.42}" stroke-linejoin="round" stroke-linecap="round"/>
     <polyline points="${polyPts(path)}" fill="none" stroke="#00824A" stroke-width="${s * 0.26}" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#${id})"/>`;
@@ -178,7 +182,7 @@ async function viewMapLevel(id, query) {
   const d = l.data;
   d.grid ||= { x: [], y: [] }; d.routes ||= []; d.points ||= [];
   const S = symSize(l), W = l.width || 2000, H = l.height || 1000;
-  const st = { vb: [0, 0, W, H], tool: isAdmin() ? query.tool || 'view' : 'view', ptype: 'shower', rkind: 'main', draft: [], gridStep: null, showGrid: query.tool === 'grid', test: query.cell || '', undo: [], dirty: false };
+  const st = { vb: [0, 0, W, H], tool: isAdmin() ? query.tool || 'view' : 'view', sub: 'point', ptype: 'shower', rkind: 'main', draft: [], gridStep: null, showGrid: query.tool === 'grid', test: query.cell || '', undo: [], dirty: false };
   const T = MG().TYPES;
   const toolBtn = (k, label) => `<button type="button" class="btn small ${st.tool === k ? 'primary' : ''}" data-tool="${k}">${label}</button>`;
   main(`${backBtn('#/maps')}
@@ -190,7 +194,7 @@ async function viewMapLevel(id, query) {
       <button type="button" class="btn small" id="mzin" title="Lähennä">+</button><button type="button" class="btn small" id="mzout" title="Loitonna">−</button><button type="button" class="btn small" id="mfit">Koko kartta</button>
     </div>
     ${isAdmin() ? `<div class="mapbar noprint" id="mtools">
-      ${toolBtn('view', '✋ Siirrä')}${toolBtn('grid', '# Ruudukko')}${toolBtn('point', '➕ Piste')}${toolBtn('route', '〰 Reitti')}${toolBtn('erase', '✖ Poista')}
+      ${toolBtn('view', '✋ Siirrä')}${toolBtn('grid', '# Ruudukko')}${Object.entries(MAP_TABS).map(([k, t]) => toolBtn(k, t.label)).join('')}${toolBtn('erase', '✖ Poista')}
       <span class="spacer"></span><button type="button" class="btn small" id="mundo">↶ Kumoa</button><button type="button" class="btn primary small" id="msave">Tallenna</button></div>
       <div class="panel noprint mtoolpanel" id="mtoolpanel"></div>` : ''}
     <div class="mapview" id="mview"><svg id="msvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">
@@ -200,9 +204,10 @@ async function viewMapLevel(id, query) {
       <div class="panel" id="mres"></div>
       <div class="panel"><h3>Pisteet (${d.points.length})</h3><div id="mpts"></div>
         ${isAdmin() ? `<details style="margin-top:.8rem"><summary>Tuo pisteitä listasta</summary>
-          <p class="hint">Yksi piste riville: <span class="mono">tunnus;tyyppi;pilariväli</span>, esim. <span class="mono">HS-01;Hätäsuihku;L-N/10-11</span>. Piste sijoitetaan pilarivälin keskelle, ja sitä voi siirtää kartalla.
+          <p class="hint">Yksi piste riville: <span class="mono">tunnus;tyyppi;pilariväli;lisätieto</span>, esim. <span class="mono">OVI 204;Hätäuloskäytävä;J/44-45;Nostoovi, henkilöovi vieressä</span>.
+          Rivit voi kopioida suoraan Excelistä (neljä saraketta) tai tuoda CSV-tiedostona. Piste sijoitetaan pilarivälin keskelle, ja sen voi raahata oikeaan kohtaan.
           Tyypit: ${Object.values(T).map((t) => `${esc(t.label)} (${t.code})`).join(', ')}.</p>
-          <textarea id="mimport" rows="5"></textarea><div class="actions"><button type="button" class="btn" id="mimpbtn">Tuo pisteet</button></div></details>` : ''}</div>
+          <textarea id="mimport" rows="5"></textarea><div class="actions"><label class="btn">📄 Valitse CSV-tiedosto<input type="file" id="mimpfile" accept=".csv,.txt,.tsv,text/csv,text/plain" hidden></label><button type="button" class="btn" id="mimpbtn">Tuo pisteet</button></div></details>` : ''}</div>
     </div>
     ${isAdmin() ? `<form class="panel noprint" id="mlf" style="max-width:820px"><h3>Tason tiedot</h3><div class="grid cols-3">
       <div class="field"><label>Nimi</label><input name="name" value="${esc(l.name)}" required></div>
@@ -222,11 +227,12 @@ async function viewMapLevel(id, query) {
     let near = null;
     if (rect) near = MG().nearestByType(d, { x: rect.cx, y: rect.cy });
     let out = routesSvg(d.routes, S);
+    if (near?.exit2) out += pathSvg(near.exit2.path, S, true);
     if (near?.exit) out += pathSvg(near.exit.path, S);
     if (rect) out += workSvg(rect, S);
     const hot = new Set(Object.values(near || {}).map((n) => n.target));
     out += d.points.map((p) => pointSvg(p, S, hot.has(p) ? `<circle r="${S * 0.95}" fill="none" stroke="#1A61A8" stroke-width="${S * 0.12}"/>` : '')).join('');
-    if (st.draft.length) out += `<polyline points="${polyPts(st.draft)}" fill="none" stroke="${st.rkind === 'exit' ? '#00824A' : '#1A61A8'}" stroke-width="${S * 0.18}" stroke-dasharray="${S * 0.3}"/>${st.draft.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="${S * 0.18}" fill="#C8102E"/>`).join('')}`;
+    if (st.draft.length) out += `<polyline points="${polyPts(st.draft)}" fill="none" stroke="${st.rkind === 'exit' ? '#00824A' : '#1A61A8'}" stroke-width="${S * (st.rkind === 'side' ? 0.08 : 0.18)}" stroke-dasharray="${S * 0.3}"/>${st.draft.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="${S * 0.18}" fill="#C8102E"/>`).join('')}`;
     if (st.showGrid || st.tool === 'grid') out += gridSvg(d.grid, S, st.vb);
     ov.innerHTML = out;
     renderResult(rect, near);
@@ -240,8 +246,8 @@ async function viewMapLevel(id, query) {
   }
   function renderPoints() {
     const list = [...d.points].sort((a, b) => (a.t + a.id).localeCompare(b.t + b.id, 'fi'));
-    $('#mpts').innerHTML = list.length ? `<table class="small"><thead><tr><th>Tunnus</th><th>Tyyppi</th><th>Pilariväli</th>${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>
-      ${list.map((p) => `<tr><td class="mono">${esc(p.id)}</td><td>${esc(T[p.t].label)}</td><td class="mono">${esc(MG().cellLabel(d.grid, p.x, p.y))}</td>
+    $('#mpts').innerHTML = list.length ? `<table class="small"><thead><tr><th>Tunnus</th><th>Tyyppi</th><th>Pilariväli</th><th>Lisätieto</th>${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>
+      ${list.map((p) => `<tr><td class="mono">${esc(p.id)}</td><td>${esc(T[p.t].label)}</td><td class="mono">${esc(MG().cellLabel(d.grid, p.x, p.y))}</td><td>${esc(p.n)}</td>
         ${isAdmin() ? `<td class="right"><button type="button" class="btn small ghost" data-pdel="${d.points.indexOf(p)}">Poista</button></td>` : ''}</tr>`).join('')}</tbody></table>`
       : '<p class="muted">Ei pisteitä.</p>';
   }
@@ -281,18 +287,20 @@ async function viewMapLevel(id, query) {
         snapshot(); g.x = r.x.length ? r.x : g.x; g.y = r.y.length ? r.y : g.y; toolPanel(); draw();
         toast(`Tunnistettiin ${r.x.length} pystyakselia ja ${r.y.length} vaaka-akselia`, 'success');
       });
-    } else if (st.tool === 'point') {
-      box.innerHTML = `<div class="actions" style="align-items:end">${Object.entries(T).map(([k, t]) => `<label class="check"><input type="radio" name="ptype" value="${k}" ${st.ptype === k ? 'checked' : ''}> ${pointLegend(k)} ${esc(t.label)}</label>`).join('')}</div>
-        <p class="hint">Klikkaa kartalta pisteen paikka. Tunnus annetaan automaattisesti (esim. HS-03), ja sen voi muuttaa klikkaamalla pistettä uudelleen.</p>`;
-      $$('[name=ptype]', box).forEach((r) => r.onchange = () => { st.ptype = r.value; });
-    } else if (st.tool === 'route') {
-      box.innerHTML = `<div class="actions"><label class="check"><input type="radio" name="rkind" value="main" ${st.rkind === 'main' ? 'checked' : ''}> Pääkulkureitti</label>
-        <label class="check"><input type="radio" name="rkind" value="exit" ${st.rkind === 'exit' ? 'checked' : ''}> Hätäpoistumisreitti</label>
-        <button type="button" class="btn small primary" id="rdone">Valmis</button><button type="button" class="btn small" id="rcancel">Peru viiva</button></div>
-        <p class="hint">Klikkaa reitin kulmat järjestyksessä ja paina Valmis (tai Enter). Kun aloitat tai lopetat viivan toisen reitin päälle, reitit yhdistyvät.
-          Vie hätäpoistumisreitit uloskäytävän tai portaan pisteeseen asti. Sovellus etsii lyhimmän reitin näitä viivoja pitkin.</p>`;
-      $$('[name=rkind]', box).forEach((r) => r.onchange = () => { st.rkind = r.value; draw(); });
-      $('#rdone').onclick = finishRoute; $('#rcancel').onclick = () => { st.draft = []; draw(); };
+    } else if (MAP_TABS[st.tool]) {
+      const tab = MAP_TABS[st.tool];
+      const kinds = (tab.kinds || []).map((k) => `<button type="button" class="pal ${st.sub === 'route' && st.rkind === k ? 'on' : ''}" data-rk="${k}">
+        <svg viewBox="0 0 40 12" width="40" height="12"><line x1="2" y1="6" x2="38" y2="6" stroke="${k === 'exit' ? '#00824A' : '#1A61A8'}" stroke-width="${k === 'side' ? 2 : 5}" ${k === 'exit' ? 'stroke-dasharray="6 3"' : ''}/></svg> Piirrä: ${esc(MG().ROUTE_KINDS[k])}</button>`).join('');
+      const types = (tab.types || []).map((k) => `<button type="button" class="pal ${st.sub === 'point' && st.ptype === k ? 'on' : ''}" draggable="true" data-pt="${k}">${pointLegend(k)} ${esc(T[k].label)}</button>`).join('');
+      box.innerHTML = `<div class="palette">${kinds}${types}${tab.kinds ? '<button type="button" class="btn small primary" id="rdone">Viiva valmis</button><button type="button" class="btn small" id="rcancel">Peru viiva</button>' : ''}</div>
+        <p class="hint">${tab.types ? 'Raahaa kohde kartalle tai valitse se ja klikkaa paikka. Olemassa olevaa pistettä voi raahata. Klikkaa pistettä muuttaaksesi tunnusta tai lisätietoa (esim. ovityyppi). ' : ''}
+          ${tab.kinds ? 'Viiva: klikkaa kulmat järjestyksessä ja paina Viiva valmis (tai Enter). Aloita tai lopeta viiva toisen reitin päälle, niin reitit yhdistyvät. ' : ''}${tab.help || ''}</p>`;
+      $$('[data-rk]', box).forEach((b) => b.onclick = () => { st.sub = 'route'; st.rkind = b.dataset.rk; toolPanel(); draw(); });
+      $$('[data-pt]', box).forEach((b) => {
+        b.onclick = () => { if (st.draft.length) finishRoute(); st.sub = 'point'; st.ptype = b.dataset.pt; toolPanel(); };
+        b.ondragstart = (e) => { e.dataTransfer.setData('text/plain', b.dataset.pt); e.dataTransfer.effectAllowed = 'copy'; };
+      });
+      $('#rdone')?.addEventListener('click', finishRoute); $('#rcancel')?.addEventListener('click', () => { st.draft = []; draw(); });
     } else if (st.tool === 'erase') {
       box.innerHTML = '<p class="hint">Klikkaa poistettavaa pistettä tai reittiä. Kumoa-painike palauttaa poiston.</p>';
     } else box.innerHTML = '<p class="hint">Vedä karttaa hiirellä tai sormella, ja lähennä rullalla tai nipistämällä. Valitse yläpuolelta työkalu muokkausta varten.</p>';
@@ -332,20 +340,22 @@ async function viewMapLevel(id, query) {
       st.gridStep = null; hint('Ruudukko asetettu. Tarkista, että punaiset viivat osuvat pilarilinjoihin.'); toolPanel(); draw(); renderPoints();
       return;
     }
-    if (st.tool === 'point') {
+    const tab = MAP_TABS[st.tool];
+    if (tab?.types && (st.sub === 'point' || !tab.kinds)) {
       const hit = pointAt(p);
       if (hit) {
         const v = prompt(`Pisteen tunnus (${T[hit.t].label})`, hit.id);
-        if (v !== null && v.trim()) { snapshot(); hit.id = v.trim().slice(0, 24); }
-      } else {
+        if (v === null) return;
+        const n = prompt('Lisätieto, esim. ovityyppi (henkilökäyntiovi, nostoovi)', hit.n || '');
         snapshot();
-        const code = T[st.ptype].code, used = new Set(d.points.map((x) => x.id));
-        let n = d.points.filter((x) => x.t === st.ptype).length + 1, id;
-        do { id = `${code}-${String(n++).padStart(2, '0')}`; } while (used.has(id));
-        d.points.push({ t: st.ptype, id, x: p[0], y: p[1], n: '' });
+        if (v.trim()) hit.id = v.trim().slice(0, 24);
+        if (n !== null) hit.n = n.trim().slice(0, 120);
+        draw(); renderPoints(); return;
+      } else {
+        addPoint(st.ptype, p);
       }
       draw(); renderPoints();
-    } else if (st.tool === 'route') {
+    } else if (tab?.kinds && st.sub === 'route') {
       st.draft.push(snap(p)); draw();
     } else if (st.tool === 'erase') {
       const hit = pointAt(p);
@@ -368,6 +378,8 @@ async function viewMapLevel(id, query) {
     svg.setPointerCapture(ev.pointerId);
     ptrs.set(ev.pointerId, [ev.clientX, ev.clientY]);
     drag = { x: ev.clientX, y: ev.clientY, vb: [...st.vb], moved: false, pinch: ptrs.size === 2 ? pinchState() : null };
+    // Pistetyökalussa pisteen päältä aloitettu veto siirtää pistettä
+    if (MAP_TABS[st.tool]?.types && st.sub === 'point' && ptrs.size === 1) drag.pt = pointAt(toImg(ev)) || null;
   });
   function pinchState() { const [a, b] = [...ptrs.values()]; return { dist: Math.hypot(a[0] - b[0], a[1] - b[1]), mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], vb: [...st.vb] }; }
   svg.addEventListener('pointermove', (ev) => {
@@ -379,16 +391,22 @@ async function viewMapLevel(id, query) {
       zoomAt(f, drag.pinch.mid, drag.pinch.vb); drag.moved = true; return;
     }
     const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
-    if (Math.hypot(dx, dy) > 5) drag.moved = true;
+    if (Math.hypot(dx, dy) > 5) { if (!drag.moved && drag.pt) snapshot(); drag.moved = true; }
+    if (drag.moved && drag.pt) {
+      [drag.pt.x, drag.pt.y] = toImg(ev);
+      if (!drag.raf) drag.raf = requestAnimationFrame(() => { if (drag) drag.raf = 0; draw(); });
+      return;
+    }
     if (drag.moved) { st.vb = [drag.vb[0] - dx * k, drag.vb[1] - dy * k, drag.vb[2], drag.vb[3]]; setVb(); }
   });
   svg.addEventListener('pointerup', (ev) => {
     ptrs.delete(ev.pointerId);
     if (drag && !drag.moved && ptrs.size === 0) onClick(toImg(ev));
+    if (drag?.pt && drag.moved) { draw(); renderPoints(); }
     if (ptrs.size === 0) { drag = null; if (st.showGrid || st.tool === 'grid') draw(); }
   });
   svg.addEventListener('pointercancel', (ev) => { ptrs.delete(ev.pointerId); drag = null; });
-  svg.addEventListener('dblclick', (ev) => { if (st.tool === 'route') { ev.preventDefault(); st.draft.pop(); finishRoute(); } });
+  svg.addEventListener('dblclick', (ev) => { if (st.sub === 'route' && MAP_TABS[st.tool]?.kinds) { ev.preventDefault(); st.draft.pop(); finishRoute(); } });
   function zoomAt(f, client, base = st.vb) {
     const r = svg.getBoundingClientRect();
     const k = Math.max(base[2] / r.width, base[3] / r.height);
@@ -409,7 +427,31 @@ async function viewMapLevel(id, query) {
   };
   $('#mtest').addEventListener('change', (e) => { st.test = e.target.value.trim(); focusTest(); });
   $('#mtest').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
-  $$('[data-tool]').forEach((b) => b.onclick = () => { if (st.draft.length) finishRoute(); st.tool = b.dataset.tool; st.gridStep = null; hint(''); toolPanel(); draw(); });
+  $$('[data-tool]').forEach((b) => b.onclick = () => {
+    if (st.draft.length) finishRoute();
+    st.tool = b.dataset.tool; st.gridStep = null; hint('');
+    const tab = MAP_TABS[st.tool];
+    if (tab) {
+      st.sub = tab.kinds && !tab.types ? 'route' : 'point';
+      if (tab.types && !tab.types.includes(st.ptype)) st.ptype = tab.types[0];
+      if (tab.kinds && !tab.kinds.includes(st.rkind)) st.rkind = tab.kinds[0];
+    }
+    toolPanel(); draw();
+  });
+  function addPoint(t, p) {
+    snapshot();
+    const code = T[t].code, used = new Set(d.points.map((x) => x.id));
+    let n = d.points.filter((x) => x.t === t).length + 1, id;
+    do { id = `${code}-${String(n++).padStart(2, '0')}`; } while (used.has(id));
+    d.points.push({ t, id, x: p[0], y: p[1], n: '' });
+  }
+  // Raahaus paletista kartalle
+  svg.addEventListener('dragover', (e) => { if (MAP_TABS[st.tool]?.types) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+  svg.addEventListener('drop', (e) => {
+    const t = e.dataTransfer.getData('text/plain');
+    if (!T[t] || !MAP_TABS[st.tool]?.types) return;
+    e.preventDefault(); addPoint(t, toImg(e)); st.sub = 'point'; st.ptype = t; toolPanel(); draw(); renderPoints();
+  });
   $('#mundo')?.addEventListener('click', () => { const s = st.undo.pop(); if (!s) return; Object.assign(d, JSON.parse(s)); toolPanel(); draw(); renderPoints(); });
   $('#msave')?.addEventListener('click', async () => {
     if (st.draft.length) finishRoute();
@@ -418,10 +460,19 @@ async function viewMapLevel(id, query) {
   document.addEventListener('keydown', function onKey(e) {
     if (!document.body.contains(svg)) return document.removeEventListener('keydown', onKey);
     if (e.target.closest?.('input,textarea,select')) return;
-    if (e.key === 'Enter' && st.tool === 'route') finishRoute();
+    if (e.key === 'Enter' && st.draft.length) finishRoute();
     if (e.key === 'Escape') { st.draft = []; st.gridStep = null; hint(''); draw(); }
   });
   $('#mpts').addEventListener('click', (e) => { const b = e.target.closest('[data-pdel]'); if (!b) return; snapshot(); d.points.splice(Number(b.dataset.pdel), 1); draw(); renderPoints(); });
+  $('#mimpfile')?.addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const buf = await f.arrayBuffer();
+    // Excelin CSV voi olla UTF-8 tai Windows-1252
+    let text = new TextDecoder('utf-8').decode(buf);
+    if (text.includes('\uFFFD')) text = new TextDecoder('windows-1252').decode(buf);
+    $('#mimport').value = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter((r) => !/^\s*tunnus\b/i.test(r)).join('\n');
+    e.target.value = '';
+  });
   $('#mimpbtn')?.addEventListener('click', () => {
     const r = MG().parsePointRows(d.grid, $('#mimport').value);
     if (r.ok.length) {
@@ -443,16 +494,24 @@ async function viewMapLevel(id, query) {
   toolPanel(); renderPoints();
   if (st.test) focusTest(); else draw();
 }
+// Turvallisuuseditorin välilehdet: mitä kullakin välilehdellä piirretään (kinds) ja mitä pisteitä raahataan (types)
+const MAP_TABS = {
+  routes: { label: '〰 Kulkureitit', kinds: ['main', 'side'], help: 'Pääkulkureitit paksulla viivalla, oikotiet ja muut kulut kapealla.' },
+  exits: { label: '🚪 Hätäpoistuminen ja ovet', kinds: ['exit'], types: ['exit', 'stairs', 'assembly'], help: 'Vie hätäpoistumisreitti uloskäytävän tai portaan pisteeseen asti. Ovityypin (henkilökäyntiovi, nostoovi) voi kirjoittaa lisätietoon.' },
+  fire: { label: '🔥 Palolaitteet', types: ['alarm', 'extinguisher', 'hydrant'] },
+  aid: { label: '✚ Ensiapu ja hätäsuihkut', types: ['shower', 'eyewash', 'firstaid', 'aed'] },
+};
 const pointLegend = (t) => { const T = MG().TYPES[t]; return `<span class="msym" style="background:${T.color}">${esc(T.code)}</span>`; };
 
 /** Lähimmät pisteet taulukkona. */
 function nearTable(grid, near, meters) {
   const T = MG().TYPES;
-  const rows = MG().NEAREST.filter((t) => near[t]).map((t) => {
+  const keys = MG().NEAREST.flatMap((t) => (t === 'exit' ? ['exit', 'exit2'] : [t]));
+  const rows = keys.filter((t) => near[t]).map((t) => {
     const n = near[t], p = n.target;
-    const label = t === 'exit' && n.viaStairs ? 'Poistuminen portaan kautta' : t === 'exit' ? 'Hätäpoistumistie' : T[t].label;
+    const label = t === 'exit2' ? (n.viaStairs ? 'Toinen porras' : 'Toinen poistumistie') : t === 'exit' && n.viaStairs ? 'Poistuminen portaan kautta' : t === 'exit' ? 'Hätäpoistumistie' : T[t].label;
     const dist = meters(n.dist);
-    return `<tr><td>${pointLegend(p.t)} ${esc(label)}</td><td class="mono">${esc(p.id)}</td><td class="mono nowrap">${esc(MG().cellLabel(grid, p.x, p.y))}</td>
+    return `<tr><td>${pointLegend(p.t)} ${esc(label)}</td><td><span class="mono">${esc(p.id)}</span>${p.n ? `<div class="muted small">${esc(p.n)}</div>` : ''}</td><td class="mono nowrap">${esc(MG().cellLabel(grid, p.x, p.y))}</td>
       <td class="nowrap">${dist ? `${dist}${n.viaRoutes ? '' : ' <span class="muted small">linnuntie</span>'}` : ''}</td></tr>`;
   });
   const missing = MG().NEAREST.filter((t) => !near[t]).map((t) => (t === 'exit' ? 'hätäpoistumistie' : T[t].label.toLowerCase()));
@@ -503,13 +562,13 @@ async function mountPermitMap(p) {
   const hot = new Set(Object.values(near).map((n) => n.target));
   const svg = `<svg class="pmapsvg" xmlns="http://www.w3.org/2000/svg" viewBox="${vb.join(' ')}" preserveAspectRatio="xMidYMid meet">
     ${l.file_id ? `<image href="${mapImg(l)}" x="0" y="0" width="${l.width}" height="${l.height}"/>` : ''}
-    ${routesSvg(d.routes.filter((r) => r.k === 'exit'), S)}${near.exit ? pathSvg(near.exit.path, S) : ''}${workSvg(rect, S)}
+    ${routesSvg(d.routes.filter((r) => r.k === 'exit'), S)}${near.exit2 ? pathSvg(near.exit2.path, S, true) : ''}${near.exit ? pathSvg(near.exit.path, S) : ''}${workSvg(rect, S)}
     ${d.points.map((pt) => pointSvg(pt, S, hot.has(pt) ? `<circle r="${S * 0.95}" fill="none" stroke="#1A61A8" stroke-width="${S * 0.12}"/>` : '')).join('')}
     ${gridSvg(d.grid, S, vb)}</svg>`;
   box.innerHTML = `${head}<div class="pmapgrid"><div>${svg}
       <div class="muted small noprint"><a href="#/maps/${l.id}?cell=${encodeURIComponent(p.map.cell)}">Avaa koko kartta</a></div></div>
     <div>${nearTable(d.grid, near, (px) => (ppm ? `${Math.round(px / ppm)} m` : ''))}
-      ${near.exit ? `<p class="small">Vihreä viiva näyttää reitin lähimpään ${near.exit.viaStairs ? 'portaaseen' : 'hätäpoistumistiehen'} (${esc(near.exit.target.id)}).</p>` : ''}</div></div>`;
+      ${near.exit ? `<p class="small">Vihreä viiva näyttää reitin lähimpään ${near.exit.viaStairs ? 'portaaseen' : 'hätäpoistumistiehen'} (${esc(near.exit.target.id)})${near.exit2 ? `, pisteviiva toiseen (${esc(near.exit2.target.id)})` : ''}.</p>` : ''}</div></div>`;
 }
 
 /** Lupalomakkeen ja laitteen sijaintikentät: taso + pilariväli. */
