@@ -415,7 +415,7 @@ table.ftable tr.risk td:first-child { border-left: 3px solid var(--text); paddin
 .mtoolpanel { padding: .6rem .9rem; }
 .mtoolpanel .hint { margin: .4rem 0 0; }
 .mtoolpanel .actions { flex-wrap: wrap; gap: .3rem .9rem; margin: 0; }
-.mapview { background: #fff; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; height: min(68vh, 760px); touch-action: none; }
+.mapview { position: relative; background: #fff; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; height: min(68vh, 760px); touch-action: none; }
 .mapview svg { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; }
 .mapview svg:active { cursor: grabbing; }
 .maplist { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; }
@@ -438,3 +438,5 @@ table.near td { vertical-align: middle; }
 .palette { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .pal { display: inline-flex; align-items: center; gap: .4rem; background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 3px; padding: .35rem .6rem; font: inherit; font-size: .88rem; cursor: grab; }
 .pal.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+
+.mdraw { position: absolute; left: .6rem; top: .6rem; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; max-width: calc(100% - 1.2rem); background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 3px; padding: .45rem .7rem; box-shadow: var(--shadow); font-size: .9rem; }

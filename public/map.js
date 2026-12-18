@@ -202,7 +202,7 @@ async function viewMapLevel(id, query) {
       ${toolBtn('view', '✋ Siirrä')}${toolBtn('grid', '# Ruudukko')}${Object.entries(MAP_TABS).map(([k, t]) => toolBtn(k, t.label)).join('')}${toolBtn('erase', '✖ Poista')}
       <span class="spacer"></span><button type="button" class="btn small" id="mundo">↶ Kumoa</button><button type="button" class="btn primary small" id="msave">Tallenna</button></div>
       <div class="panel noprint mtoolpanel" id="mtoolpanel"></div>` : ''}
-    <div class="mapview" id="mview"><svg id="msvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">
+    <div class="mapview" id="mview"><div class="mdraw noprint hidden" id="mdraw"></div><svg id="msvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">
       ${l.file_id ? `<image href="${mapImg(l)}" x="0" y="0" width="${W}" height="${H}"/>` : ''}<g id="mov"></g></svg></div>
     <div class="muted small noprint" id="mhint" style="margin:.3rem 0 1rem"></div>
     <div class="grid cols-2">
@@ -240,6 +240,7 @@ async function viewMapLevel(id, query) {
     if (st.draft.length) out += `<polyline points="${polyPts(st.draft)}" fill="none" stroke="${st.rkind === 'exit' ? '#00824A' : '#1A61A8'}" stroke-width="${S * (st.rkind === 'side' ? 0.08 : 0.18)}" stroke-dasharray="${S * 0.3}"/>${st.draft.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="${S * 0.18}" fill="#C8102E"/>`).join('')}`;
     if (st.showGrid || st.tool === 'grid') out += gridSvg(d.grid, S, st.vb);
     ov.innerHTML = out;
+    drawBar();
     renderResult(rect, near);
   }
   const ppm = MG().pxPerMeter(d.grid);
@@ -310,8 +311,21 @@ async function viewMapLevel(id, query) {
       box.innerHTML = '<p class="hint">Klikkaa poistettavaa pistettä tai reittiä. Kumoa-painike palauttaa poiston.</p>';
     } else box.innerHTML = '<p class="hint">Vedä karttaa hiirellä tai sormella, ja lähennä rullalla tai nipistämällä. Valitse yläpuolelta työkalu muokkausta varten.</p>';
   }
+  // Piirron ohje ja Viiva valmis -painike kartan päällä
+  function drawBar() {
+    const bar = $('#mdraw');
+    if (!bar) return;
+    const on = st.sub === 'route' && MAP_TABS[st.tool]?.kinds?.includes(st.rkind);
+    bar.classList.toggle('hidden', !on);
+    if (!on) return;
+    const n = st.draft.length, name = MG().ROUTE_KINDS[st.rkind].toLowerCase();
+    bar.innerHTML = n === 0 ? `Piirrä ${esc(name)}: klikkaa reitin alkupiste kartalta.`
+      : n === 1 ? `Klikkaa seuraava kulma. <button type="button" class="btn small" data-dr="cancel">Peru</button>`
+      : `${n} pistettä. Jatka klikkaamalla tai lopeta: <button type="button" class="btn small primary" data-dr="done">✔ Viiva valmis</button> <button type="button" class="btn small" data-dr="cancel">Peru</button> <span class="muted small">(myös Enter, tuplaklikkaus tai klikkaus viimeiseen pisteeseen)</span>`;
+    $$('[data-dr]', bar).forEach((b) => b.onclick = (e) => { e.stopPropagation(); if (b.dataset.dr === 'done') finishRoute(); else { st.draft = []; draw(); } });
+  }
   function finishRoute() {
-    if (st.draft.length >= 2) { snapshot(); d.routes.push({ k: st.rkind, pts: st.draft }); }
+    if (st.draft.length >= 2) { snapshot(); d.routes.push({ k: st.rkind, pts: st.draft }); toast(`${MG().ROUTE_KINDS[st.rkind]} lisätty. Muista tallentaa.`, 'success'); }
     st.draft = []; draw();
   }
   // Napsautus olemassa olevaan reittiin, jotta viivat yhdistyvät verkoksi
@@ -361,7 +375,10 @@ async function viewMapLevel(id, query) {
       }
       draw(); renderPoints();
     } else if (tab?.kinds && st.sub === 'route') {
-      st.draft.push(snap(p)); draw();
+      const q = snap(p), last = st.draft[st.draft.length - 1];
+      // Klikkaus viimeisen pisteen päälle päättää viivan
+      if (last && Math.hypot(q[0] - last[0], q[1] - last[1]) < S * 0.5) { finishRoute(); return; }
+      st.draft.push(q); draw();
     } else if (st.tool === 'erase') {
       const hit = pointAt(p);
       if (hit) { snapshot(); d.points.splice(d.points.indexOf(hit), 1); draw(); renderPoints(); return; }
