@@ -57,6 +57,8 @@ Ilman `DEV_MODE`-muuttujaa (oletus) oikea kirjautuminen on käytössä, eikä ro
 - **Työmaaluvat**: urakoitsija hakee, tilaaja hyväksyy, hylkää tai perua.
 - **Työtunnit**: toimittaja syöttää, tilaaja kuittaa. Tilaaja näkee työnumeroille kertyneet tunnit.
 - **Pohjat**: toistuvan työn työlupa tai NET-kaavake tallennetaan pohjaksi ja käytetään uudelleen.
+- **Hälytä apua**: punainen painike näkyy aina, myös ennen kirjautumista. Se avaa ensin soittopainikkeet (asiakkaan omat numerot, esim. tehtaan palokunta ja 112), puhelussa kerrottavat tiedot (osoite ja portti, työ, taso, pilari, lähin ovi), toimintaohjeen ja turvallisuustiedot. Hälytys valvomoon, vuoromestareille ja muille asiakkaan valitsemille lähtee vasta liukukytkimellä, ja sen voi perua. Vastaanottajalle hälytys aukeaa koko näytölle äänen kanssa, ja "Nähty, olen tulossa" näkyy pyytäjälle. Kaikki jää lokiin (`#/alarms`) ja näkyy valvomonäytöllä. Asiakkaan protokolla on asetuksissa. **Rajat:** sovellus ei korvaa hätänumeroon soittamista. Push-ilmoitus voi myöhästyä tai jäädä tulematta (äänetön puhelin, iPhonessa sovellus asentamatta kotivalikkoon), joten hälytys näkyy aina myös valvomonäytöllä. Soittonumerot ja ohjeet tallentuvat laitteelle ja toimivat ilman verkkoa. Hälytys, joka ei lähtenyt, näytetään selvästi, ja sitä yritetään uudelleen.
+- **Soitto luvalta**: luvan laatijan, myöntäjän ja työntekijöiden numerot ovat napautettavia, ja sovellus kysyy ennen soittoa "Soitetaanko?".
 - **Valvomonäyttö**: TV- tai PC-näytölle voimassa olevat työt ja NET-tilat, päivittyy reaaliajassa ilman kirjautumista (salainen osoite, uusittavissa asetuksista).
 - **Tumma teema** oletuksena, vaalea kytkimellä. Mobiili- ja tablettinäkymät, PWA-asennus kotivalikkoon.
 

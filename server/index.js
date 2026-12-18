@@ -8,6 +8,7 @@ const { q, DATA_DIR } = require('./db');
 const S = require('./services');
 const NK = require('./net-kinds');
 const PF = require('./permit-forms');
+const alarms = require('./alarms');
 const { nowIso, notify, orgUsers, audit, emit, RuleError } = S;
 
 const app = express();
@@ -221,6 +222,8 @@ app.put('/api/me/prefs', auth, (req, res) => {
     prefs.departments = [...new Set(req.body.departments.map(Number))].filter((id) => valid.has(id));
   }
   q.run(`UPDATE users SET prefs=? WHERE id=?`, JSON.stringify(prefs), req.user.id);
+  // Oma puhelinnumero: näkyy luvalla ja hälytyksessä, jotta pyytäjälle tai luvan myöntäjälle voi soittaa
+  if (req.body.phone !== undefined) q.run(`UPDATE users SET phone=? WHERE id=?`, String(req.body.phone || '').trim().slice(0, 30) || null, req.user.id);
   res.json({ prefs });
 });
 
@@ -1119,6 +1122,7 @@ function loadPermit(req) {
 }
 function permitDetails(p) {
   const name = (id) => id && q.get(`SELECT name FROM users WHERE id=?`, id)?.name;
+  const phone = (id) => id && q.get(`SELECT phone FROM users WHERE id=?`, id)?.phone;
   const net = p.net_id ? q.get(`SELECT id,number,title,status FROM net_forms WHERE id=?`, p.net_id) : null;
   return {
     ...p,
@@ -1130,6 +1134,9 @@ function permitDetails(p) {
     contractor_name: p.contractor_id ? q.get(`SELECT name FROM orgs WHERE id=?`, p.contractor_id)?.name : null,
     customer_name: q.get(`SELECT name FROM orgs WHERE id=?`, p.org_id)?.name,
     created_by_name: name(p.created_by), approved_by_name: name(p.approved_by), completed_by_name: name(p.completed_by),
+    created_by_phone: phone(p.created_by), approved_by_phone: phone(p.approved_by),
+    // Hätätilanteessa: tehtaan hälytysnumerot ja osoite luvan näkymään ja tulosteeseen
+    emergency: (({ numbers, address }) => ({ numbers, address }))(alarms.protocol(p.org_id)),
     net,
     workers: q.all(`SELECT u.id,u.name,u.phone,o.name org_name FROM permit_workers w JOIN users u ON u.id=w.user_id JOIN orgs o ON o.id=u.org_id WHERE w.permit_id=? ORDER BY u.name`, p.id),
     blockers: ['draft', 'waiting_net'].includes(p.status) ? S.approvalBlockers(p) : [],
@@ -1232,6 +1239,8 @@ api.post('/permits', need((u) => isCustomer(u) || u.role === 'contractor_admin')
   res.json(permitDetails(p));
 }));
 api.get('/permits/:id', wrap((req, res) => res.json(permitDetails(loadPermit(req)))));
+// Hälytä apua (server/alarms.js)
+alarms(api, { wrap, need, fail, isCustomer, isManager, linkedCustomerIds, canSeePermit });
 api.put('/permits/:id', wrap((req, res) => {
   const p = loadPermit(req);
   const u = req.user;
@@ -1453,7 +1462,9 @@ api.get('/dashboard', (req, res) => {
   const soon = new Date(Date.now() + S.orgSettings(isCustomer(u) ? u.org_id : 0).expiryWarnMinutes * 60000).toISOString();
   const out = {
     approved: c('approved'), waiting_net: c('waiting_net'), draft: c('draft'),
-    expiring: q.all(`SELECT id,number,title,valid_to FROM permits WHERE ${permitScope[0]} AND status='approved' AND valid_to<=? ORDER BY valid_to`, permitScope[1], soon),
+    // Työntekijöiden puhelinnumerot: valvomo voi soittaa, jos työtä ei ole kuitattu valmiiksi
+    expiring: q.all(`SELECT id,number,title,valid_to FROM permits WHERE ${permitScope[0]} AND status='approved' AND valid_to<=? ORDER BY valid_to`, permitScope[1], soon)
+      .map((p) => ({ ...p, workers: q.all(`SELECT u.name,u.phone FROM permit_workers w JOIN users u ON u.id=w.user_id WHERE w.permit_id=? ORDER BY u.name`, p.id) })),
   };
   if (isCustomer(u)) {
     out.nets = q.all(`SELECT status, COUNT(*) n FROM net_forms WHERE org_id=? AND status NOT IN ('template','released') ${pdf ? `AND ${pdf}` : ''} GROUP BY status`, u.org_id);
@@ -1475,12 +1486,12 @@ function boardData(org) {
       FROM permits p LEFT JOIN plants pl ON pl.id=p.plant_id LEFT JOIN orgs o ON o.id=p.contractor_id
       LEFT JOIN net_forms n ON n.id=p.net_id LEFT JOIN equipment e ON e.id=p.equipment_id
       WHERE p.org_id=? AND p.status IN ('approved','waiting_net') ORDER BY p.status, p.valid_to`, org.id)
-    .map((p) => ({ ...p, checklist: undefined, addons: PF.addonsOf(p.checklist).map((a) => PF.ADDONS[a].icon + ' ' + PF.ADDONS[a].label), expired: p.status === 'approved' && p.valid_to < now, expiring: p.status === 'approved' && p.valid_to >= now && p.valid_to <= soon }));
+    .map((p) => ({ ...p, checklist: undefined, ...alarms.permitLocation(p), addons: PF.addonsOf(p.checklist).map((a) => PF.ADDONS[a].icon + ' ' + PF.ADDONS[a].label), expired: p.status === 'approved' && p.valid_to < now, expiring: p.status === 'approved' && p.valid_to >= now && p.valid_to <= soon }));
   const nets = q.all(`SELECT n.id,n.number,n.title,n.status,pl.name plant_name,
       (SELECT COUNT(*) FROM net_points WHERE net_id=n.id) total,
       (SELECT COUNT(*) FROM net_points WHERE net_id=n.id AND status IN ('isolated','verified')) locked
       FROM net_forms n LEFT JOIN plants pl ON pl.id=n.plant_id WHERE n.org_id=? AND n.status IN ('isolating','ready','release_requested','releasing') ORDER BY n.number`, org.id);
-  return { org: org.name, generated_at: now, permits, nets };
+  return { org: org.name, generated_at: now, permits, nets, alarms: alarms.boardAlarms(org.id) };
 }
 const boardOrg = (token) => token && q.get(`SELECT id,name FROM orgs WHERE display_token=? AND kind='customer'`, token);
 app.get('/api/board/:token', (req, res) => {

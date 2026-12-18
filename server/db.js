@@ -236,6 +236,29 @@ CREATE TABLE IF NOT EXISTS audit_log (
   at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+-- Hälytä apua: avunpyyntö sovelluksen sisällä. Ei korvaa hätänumeroon soittamista.
+CREATE TABLE IF NOT EXISTS alarms (
+  id INTEGER PRIMARY KEY,
+  org_id INTEGER NOT NULL REFERENCES orgs(id),          -- tilaaja (tehdas), jonka valvomo hälytyksen saa
+  user_id INTEGER NOT NULL REFERENCES users(id),        -- avun pyytäjä
+  permit_id INTEGER REFERENCES permits(id) ON DELETE SET NULL,
+  kind TEXT,                                            -- injury, fire, gas, other tai NULL
+  loc_level TEXT, loc_pillar TEXT, loc_door TEXT,       -- sijainti: taso, pilari, lähin ovi
+  elsewhere INTEGER NOT NULL DEFAULT 0,                 -- 1 = pyytäjä ei ole luvan työkohteessa
+  note TEXT,
+  recipients TEXT NOT NULL DEFAULT '[]',                -- JSON: käyttäjät, joille hälytys lähti
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','cancelled','closed')),
+  end_reason TEXT, ended_by INTEGER REFERENCES users(id), ended_at TEXT,
+  client_id TEXT,                                       -- selaimen tunniste: uudelleenlähetys ei tee toista hälytystä
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS alarms_org ON alarms(org_id, status);
+CREATE TABLE IF NOT EXISTS alarm_acks (
+  alarm_id INTEGER NOT NULL REFERENCES alarms(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  at TEXT NOT NULL,
+  PRIMARY KEY (alarm_id, user_id)
+);
 `);
 
 // ---------- Siirrot olemassa oleviin tietokantoihin ----------

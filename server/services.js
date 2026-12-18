@@ -91,7 +91,25 @@ function nextNumber(table, orgId, prefix) {
 // netPhotoPolicy: käsiventtiilin todistuskuva 'required' (pakollinen) tai 'recommended' (vahva suositus)
 // lockNoPolicy: lukon numero 'required' (pakollinen kuitattaessa) tai 'optional'
 // netSendLeadMinutes: aikataulutettu NET-lista siirtyy operaattorien tabletille näin monta minuuttia ennen lukituksen alkua
-const DEFAULT_SETTINGS = { requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required', lockNoPolicy: 'required', netSendLeadMinutes: 60 };
+// alarm*: Hälytä apua -toiminnon asiakaskohtainen protokolla (ks. server/alarms.js)
+//   alarmNumbers: soitettavat numerot järjestyksessä [{ label, number }], ensimmäinen on pääpainike
+//   alarmAddress: tehtaan osoite ja portti, jotka soittaja kertoo hätäkeskukselle
+//   alarmInstructions: ohjeteksti, joka näytetään ensimmäisenä
+//   alarmRoles: tilaajan roolit, jotka saavat hälytyksen; alarmUsers: lisäksi nimetyt käyttäjät
+//   alarmSafetyInfo: turvallisuustiedot tutustuttavaksi (kokoontumispaikka, poistumisreitit, sammutuskalusto)
+//   alarmContractor: luvan työnsuorittajan (urakoitsijan) pääkäyttäjät saavat hälytyksen
+const DEFAULT_ALARM_INSTRUCTIONS = [
+  'Soita hätänumeroon. Kerro mitä on tapahtunut, tehtaan osoite ja tarkka sijainti: taso, pilari ja lähin ovi.',
+  'Lähetä hälytys valvomoon ja vuoromestarille alla olevalla liukukytkimellä.',
+  'Anna ensiapua, jos voit tehdä sen turvallisesti.',
+  'Jos et pysty soittamaan, paina lähintä palopainiketta. Pelastuslaitos tulee paikalle.',
+  'Lähetä joku lähimmälle ovelle opastamaan apu perille.',
+].join('\n');
+const DEFAULT_SETTINGS = { requireSitePermit: true, expiryWarnMinutes: 120, hourWarnings: true, netPhotoPolicy: 'required', lockNoPolicy: 'required', netSendLeadMinutes: 60,
+  alarmNumbers: [{ label: 'Yleinen hätänumero', number: '112' }], alarmAddress: '', alarmInstructions: DEFAULT_ALARM_INSTRUCTIONS, alarmSafetyInfo: '',
+  alarmRoles: ['admin', 'supervisor'], alarmUsers: [], alarmContractor: true };
+const ALARM_ROLES = ['admin', 'supervisor', 'engineer', 'operator'];
+const cleanText = (v, max) => String(v ?? '').trim().slice(0, max);
 function orgSettings(orgId) {
   const row = q.get(`SELECT settings FROM orgs WHERE id=?`, orgId);
   const s = { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.settings || '{}') : {}) };
@@ -100,6 +118,17 @@ function orgSettings(orgId) {
   s.netSendLeadMinutes = Number(s.netSendLeadMinutes);
   if (!Number.isFinite(s.netSendLeadMinutes) || s.netSendLeadMinutes < 0) s.netSendLeadMinutes = DEFAULT_SETTINGS.netSendLeadMinutes;
   s.netSendLeadMinutes = Math.min(Math.round(s.netSendLeadMinutes), 24 * 60);
+  // Hälytysnumeroista hyväksytään vain numeromerkit; tyhjä lista palaa oletukseen (112), jotta soittopainike on aina olemassa
+  s.alarmNumbers = (Array.isArray(s.alarmNumbers) ? s.alarmNumbers : [])
+    .map((n) => ({ label: cleanText(n?.label, 60), number: cleanText(n?.number, 30).replace(/[^\d+ ]/g, '').trim() }))
+    .filter((n) => n.number).slice(0, 5);
+  if (!s.alarmNumbers.length) s.alarmNumbers = DEFAULT_SETTINGS.alarmNumbers;
+  s.alarmAddress = cleanText(s.alarmAddress, 300);
+  s.alarmInstructions = cleanText(s.alarmInstructions, 3000) || DEFAULT_ALARM_INSTRUCTIONS;
+  s.alarmSafetyInfo = cleanText(s.alarmSafetyInfo, 3000);
+  s.alarmRoles = (Array.isArray(s.alarmRoles) ? s.alarmRoles : DEFAULT_SETTINGS.alarmRoles).filter((r) => ALARM_ROLES.includes(r));
+  s.alarmUsers = (Array.isArray(s.alarmUsers) ? s.alarmUsers : []).map(Number).filter(Number.isInteger);
+  s.alarmContractor = s.alarmContractor !== false && s.alarmContractor !== 'false';
   return s;
 }
 
@@ -290,7 +319,7 @@ function scheduleConflicts(net) {
 const randomCode = (n = 8) => crypto.randomBytes(n).toString('base64url').replace(/[-_]/g, '').slice(0, n).toUpperCase();
 
 module.exports = {
-  nowIso, VAPID, notify, openStream, orgUsers, audit, emit, addClient, nextNumber, PERMIT_PREFIX,
+  nowIso, VAPID, notify, openStream, orgUsers, audit, emit, emitUser, addClient, ALARM_ROLES, nextNumber, PERMIT_PREFIX,
   orgSettings, DEFAULT_SETTINGS, RuleError, approvalBlockers, releaseBlockers, workersMissingSitePermit,
   validSitePermit, hourWarning, checkExpiries, randomCode,
   checkNetSchedules, sendNetToField, sendTime, scheduleConflicts, netWindow, fmtLocal,
