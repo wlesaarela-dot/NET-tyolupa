@@ -331,11 +331,11 @@ function navItems() {
   } else if (isEngineer()) {
     items[0] = ['#/', '🔒', 'NET-lukituslistat'];
     items.push(['#/schedule', '🗓', 'Aikataulu'], ['#/net-library', '📚', 'NET-kirjasto'], ['#/templates', '🗂', 'Pohjat'], ['sep'],
-      ['#/permits', '📋', 'Työluvat'], ['#/plants', '🏭', 'Laitokset ja konekanta'], ['#/files', '📁', 'Tiedostot ja PI-kaaviot'], ['sep']);
+      ['#/permits', '📋', 'Työluvat'], ['#/plants', '🏭', 'Laitokset ja konekanta'], ['#/maps', '🗺', 'Tehdaskartta'], ['#/files', '📁', 'Tiedostot ja PI-kaaviot'], ['sep']);
   } else if (isCustomer()) {
     items.push(['#/permits', '📋', 'Työluvat'], ['#/nets', '🔒', 'NET-tilat'], ['#/schedule', '🗓', 'NET-aikataulu'], ['#/net-library', '📚', 'NET-kirjasto'], ['#/field', '📟', 'Kenttänäkymä'], ['#/templates', '🗂', 'Pohjat'], ['sep'],
       ['#/site-permits', '🪪', 'Työmaaluvat'], ['#/hours', '⏱', 'Työtunnit'], ['sep'],
-      ['#/plants', '🏭', 'Laitokset ja konekanta'], ['#/files', '📁', 'Tiedostot ja PI-kaaviot'], ['sep']);
+      ['#/plants', '🏭', 'Laitokset ja konekanta'], ['#/maps', '🗺', 'Tehdaskartta'], ['#/files', '📁', 'Tiedostot ja PI-kaaviot'], ['sep']);
     if (isAdmin()) items.push(['#/users', '👥', 'Käyttäjät']);
   } else if (isContractorAdmin()) {
     items.push(['#/permits', '📋', 'Työluvat'], ['#/site-permits', '🪪', 'Työmaaluvat'], ['#/hours', '⏱', 'Työtunnit'], ['sep'], ['#/users', '👥', 'Henkilöstö']);
@@ -391,6 +391,8 @@ const ROUTES = [
   [/^\/plants\/(\d+)$/, viewPlant],
   [/^\/equipment\/(\d+)$/, viewEquipment],
   [/^\/files$/, viewFiles],
+  [/^\/maps$/, viewMaps],
+  [/^\/maps\/(\d+)$/, viewMapLevel],
   [/^\/site-permits$/, viewSitePermits, ['site_permit']],
   [/^\/hours$/, viewHours, ['hours']],
   [/^\/users$/, viewUsers],
@@ -577,6 +579,7 @@ async function viewPermitForm(id, query) {
         <div class="field"><label>Laite / positio</label><select name="equipment_id" id="peq"><option value="">–</option></select></div>
         <div class="field"><label>Työkohde / sijainti</label><input name="location" value="${esc(p.location)}"></div>
       </div>
+      ${mapFields(p, { hint: 'Tyhjänä käytetään laitteen sijaintia. Työluvalla näkyy reitti lähimpään hätäpoistumistiehen.' })}
       ${isCustomer() && depts().length ? `<div class="grid cols-3"><div class="field"><label>Osasto</label><select name="department_id" id="pdept">${deptOptions(p.department_id)}</select><div class="hint">Täyttyy laitteen osastosta</div></div></div>` : ''}
       ${p.status !== 'template' ? `<div class="grid cols-2">
         <div class="field"><label>Voimassa alkaen</label><input type="datetime-local" name="valid_from" id="vfrom" value="${toLocalInput(p.valid_from)}"></div>
@@ -641,6 +644,7 @@ async function viewPermitForm(id, query) {
     names.forEach((n) => { if (!$(`input[name="${n}"]:checked`, sec)) { const r = $(`input[name="${n}"][value="${b.dataset.quickVal}"]`, sec); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); } });
   });
   renderChecklist(); loadEq(); toggleNet();
+  bindPermitMapFields(() => eqs, () => (isCustomer() ? null : $('[name=customer_id]')?.value || custId));
   const collect = async () => {
     const f = formData($('#pf'));
     if (v2) f.checklist = { v: 2, f: collectForm($('#pform')) };
@@ -714,7 +718,7 @@ async function viewPermit(id, _, soft) {
         <dt>Työnumero</dt><dd>${esc(p.work_number || '–')}${p.work_number && (isCustomer() || isContractorAdmin()) ? ` <span class="muted small">(${fmtH(p.hours_total)} h kirjattu)</span>` : ''}</dd>
         <dt>Laitos</dt><dd>${esc(p.plant_name || '–')}</dd>${p.department_name ? `<dt>Osasto</dt><dd>${esc(p.department_name)}</dd>` : ''}
         <dt>Laite</dt><dd>${p.equipment ? `<a href="#/equipment/${p.equipment.id}">${esc(p.equipment.position)} ${esc(p.equipment.name)}</a>` : '–'}</dd>
-        <dt>Sijainti</dt><dd>${esc(p.location || '–')}</dd>
+        <dt>Sijainti</dt><dd>${esc(p.location || '–')}${p.map ? `<br><span class="small">🗺 ${esc(p.map.level.name)}${p.map.cell ? `, pilariväli <span class="mono">${esc(p.map.cell)}</span>` : ''}</span>` : ''}</dd>
         <dt>Voimassa</dt><dd>${fmt(p.valid_from)} – ${fmt(p.valid_to)}</dd>
         <dt>Laatija</dt><dd>${esc(p.created_by_name || '–')}</dd>
         <dt>Myöntäjä</dt><dd>${p.approved_by_name ? `${esc(p.approved_by_name)}, ${fmt(p.approved_at)}` : '–'}</dd>
@@ -728,8 +732,10 @@ async function viewPermit(id, _, soft) {
         ${fv ? '' : `<div class="panel"><h3>Tarkistuslista</h3>${Object.entries(cl).map(([k, l]) => `<div>${p.checklist[k] ? '✅' : '⬜'} ${esc(l)}</div>`).join('')}${p.checklist.notes ? `<p class="small">${esc(p.checklist.notes)}</p>` : ''}</div>`}
       </div>
     </div>
+    ${permitMapSlot(p)}
     ${fv ? permitFormView(p, fv) : ''}
     ${permitPrintSigns(p)}`);
+  mountPermitMap(p);
   const reload = () => viewPermit(id, {}, true);
   $('#approve')?.addEventListener('click', async () => { if (await act(() => api(`api/permits/${id}/approve`, { method: 'POST' }), 'Työlupa myönnetty')) reload(); });
   $('#complete')?.addEventListener('click', async () => { if (confirm('Kuitataanko työ valmiiksi? Työalue on siivottu ja työ on päättynyt.') && await act(() => api(`api/permits/${id}/complete`, { method: 'POST' }), 'Työ kuitattu valmiiksi')) reload(); });
@@ -1662,6 +1668,7 @@ async function viewEquipment(id) {
         <div class="field"><label>Positio</label><input name="position" value="${esc(e.position)}" ${isManager() ? '' : 'disabled'}></div>
         <div class="field"><label>Nimi</label><input name="name" value="${esc(e.name)}" ${isManager() ? '' : 'disabled'}></div>
         <div class="field"><label>Tyyppi</label><input name="type" value="${esc(e.type)}" ${isManager() ? '' : 'disabled'}></div>
+        ${mapFields(e, { disabled: !isManager(), hint: 'Sijainti tehdaskartalla. Laitteelle tehty työlupa näyttää sen kartalla.' })}
         ${depts().length ? `<div class="field"><label>Osasto</label><select name="department_id" ${isManager() ? '' : 'disabled'}>${deptOptions(e.department_id, e.parent_id ? `– peritään yläpositiosta${e.effective_department_id && !e.department_id ? ` (${deptName(e.effective_department_id)})` : ''} –` : '– ei osastoa –')}</select>
           <div class="hint">Alalaitteet perivät osaston. Uuden työluvan ja NET-listan osasto täyttyy laitteen mukaan.</div></div>` : ''}
         <div class="field"><label>Energialähteet</label><textarea name="energy_sources" ${isManager() ? '' : 'disabled'}>${esc(e.energy_sources)}</textarea></div>
@@ -1689,6 +1696,7 @@ async function viewEquipment(id) {
     if (await act(() => api('api/files', { method: 'POST', form: fd }), 'Kuvat ladattu')) viewEquipment(id);
   });
   bindFileDeletes(() => viewEquipment(id));
+  fillMapFields($('#ef'), { plantId: e.plant_id });
 }
 async function viewFiles() {
   const [plants, files] = await Promise.all([api('api/plants'), api('api/files')]);

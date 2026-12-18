@@ -116,6 +116,11 @@ function fixImages(root) {
     const id = fileId(img.getAttribute('src')); img.removeAttribute('src');
     if (id) fileUrl(id).then((u) => { if (u) img.src = u; });
   });
+  // Tehdaskartan layout on SVG:n image-elementti
+  root.querySelectorAll?.('image[href*="api/files/"]').forEach((im) => {
+    const id = fileId(im.getAttribute('href')); im.removeAttribute('href');
+    if (id) fileUrl(id).then((u) => { if (u) im.setAttribute('href', u); });
+  });
 }
 new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => n.nodeType === 1 && fixImages(n.parentNode || n)))).observe(document.documentElement, { childList: true, subtree: true });
 async function preview(id) {

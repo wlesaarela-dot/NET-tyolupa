@@ -254,6 +254,7 @@ if (DEV_MODE) {
 // ======================= Kaikki alla vaatii kirjautumisen =======================
 const api = express.Router();
 api.use(auth);
+const MAP = require('./map')(api, { q, fail, wrap, need, isCustomer, linkedCustomerIds, audit });
 
 // ---------- Organisaatio ja asetukset ----------
 api.put('/org', need((u) => u.role === 'admin' || u.role === 'contractor_admin'), wrap((req, res) => {
@@ -502,8 +503,9 @@ api.post('/equipment', need(isPlanner), wrap((req, res) => {
   const p = ownPlant(req);
   const { position, name, type, energy_sources, notes, parent_id } = req.body;
   if (!position || !name) fail('Positio ja nimi vaaditaan');
-  const r = q.run(`INSERT INTO equipment (plant_id,parent_id,position,name,type,energy_sources,notes,department_id) VALUES (?,?,?,?,?,?,?,?)`,
-    p.id, checkParent(p.id, parent_id), position, name, type || null, energy_sources || null, notes || null, checkDept(p.org_id, req.body.department_id) ?? null);
+  const r = q.run(`INSERT INTO equipment (plant_id,parent_id,position,name,type,energy_sources,notes,department_id,map_level_id,map_cell) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    p.id, checkParent(p.id, parent_id), position, name, type || null, energy_sources || null, notes || null, checkDept(p.org_id, req.body.department_id) ?? null,
+    MAP.checkLevel(p.org_id, req.body.map_level_id), String(req.body.map_cell || '').trim().slice(0, 40) || null);
   res.json(q.get(`SELECT * FROM equipment WHERE id=?`, r.lastInsertRowid));
 }));
 // Positiohaku kaikista tilaajan laitoksista (NET-lukituslistan pääpositio)
@@ -524,8 +526,10 @@ api.put('/equipment/:id', need(isPlanner), wrap((req, res) => {
   const b = req.body;
   const parentId = 'parent_id' in b ? checkParent(e.plant_id, b.parent_id, e.id) : e.parent_id;
   const deptId = 'department_id' in b ? checkDept(req.user.org_id, b.department_id) : e.department_id;
-  q.run(`UPDATE equipment SET position=?, name=?, type=?, energy_sources=?, notes=?, parent_id=?, department_id=? WHERE id=?`,
-    b.position ?? e.position, b.name ?? e.name, b.type ?? e.type, b.energy_sources ?? e.energy_sources, b.notes ?? e.notes, parentId, deptId, e.id);
+  const levelId = 'map_level_id' in b ? MAP.checkLevel(req.user.org_id, b.map_level_id) : e.map_level_id;
+  const cell = 'map_cell' in b ? String(b.map_cell || '').trim().slice(0, 40) || null : e.map_cell;
+  q.run(`UPDATE equipment SET position=?, name=?, type=?, energy_sources=?, notes=?, parent_id=?, department_id=?, map_level_id=?, map_cell=? WHERE id=?`,
+    b.position ?? e.position, b.name ?? e.name, b.type ?? e.type, b.energy_sources ?? e.energy_sources, b.notes ?? e.notes, parentId, deptId, levelId, cell, e.id);
   res.json(q.get(`SELECT * FROM equipment WHERE id=?`, e.id));
 }));
 api.delete('/equipment/:id', need((u) => u.role === 'admin'), wrap((req, res) => {
@@ -578,6 +582,7 @@ api.get('/files/folders', need(isCustomer), (req, res) => {
 });
 function canReadFile(user, f) {
   if (f.org_id === user.org_id) return true;
+  if (MAP.canReadMapFile(user, f.id)) return true;
   // Urakoitsija näkee niiden NET-kaavakkeiden liitteet, joihin liittyy sille näkyvä työlupa
   const nets = q.all(`SELECT net_id FROM net_files WHERE file_id=?`, f.id).map((r) => r.net_id);
   return nets.some((n) => canSeeNet(user, q.get(`SELECT * FROM net_forms WHERE id=?`, n)));
@@ -1127,6 +1132,7 @@ function permitDetails(p) {
     plant_name: p.plant_id ? q.get(`SELECT name FROM plants WHERE id=?`, p.plant_id)?.name : null,
     department_name: p.department_id ? q.get(`SELECT name FROM departments WHERE id=?`, p.department_id)?.name : null,
     equipment: p.equipment_id ? q.get(`SELECT id,position,name FROM equipment WHERE id=?`, p.equipment_id) : null,
+    map: MAP.permitMap(p),
     contractor_name: p.contractor_id ? q.get(`SELECT name FROM orgs WHERE id=?`, p.contractor_id)?.name : null,
     customer_name: q.get(`SELECT name FROM orgs WHERE id=?`, p.org_id)?.name,
     created_by_name: name(p.created_by), approved_by_name: name(p.approved_by), completed_by_name: name(p.completed_by),
@@ -1175,7 +1181,7 @@ api.get('/permits', wrap((req, res) => {
       WHERE ${where.join(' AND ')} ORDER BY CASE p.status WHEN 'approved' THEN 0 WHEN 'waiting_net' THEN 1 WHEN 'draft' THEN 2 ELSE 3 END, p.valid_to LIMIT 500`, ...p);
   res.json(rows.map((r) => ({ ...r, addons: PF.addonsOf(r.checklist), checklist: undefined })));
 }));
-const PERMIT_FIELDS = ['plant_id', 'equipment_id', 'department_id', 'contractor_id', 'type', 'work_number', 'title', 'description', 'location', 'valid_from', 'valid_to', 'requires_net', 'net_id', 'checklist', 'template_name'];
+const PERMIT_FIELDS = ['plant_id', 'equipment_id', 'department_id', 'contractor_id', 'type', 'work_number', 'title', 'description', 'location', 'valid_from', 'valid_to', 'requires_net', 'net_id', 'checklist', 'template_name', 'map_level_id', 'map_cell'];
 function cleanPermitInput(user, b) {
   const out = {};
   for (const k of PERMIT_FIELDS) if (b[k] !== undefined) out[k] = b[k] === '' ? null : b[k];
@@ -1188,6 +1194,8 @@ function cleanPermitInput(user, b) {
   if (out.contractor_id && !q.get(`SELECT 1 FROM org_links WHERE customer_id=? AND contractor_id=?`, orgId, out.contractor_id)) fail('Urakoitsija ei ole liitetty');
   if (out.equipment_id && !q.get(`SELECT e.id FROM equipment e JOIN plants p ON p.id=e.plant_id WHERE e.id=? AND p.org_id=?`, out.equipment_id, orgId)) fail('Laitetta ei löytynyt');
   if (out.department_id) checkDept(orgId, out.department_id);
+  if (out.map_level_id) MAP.checkLevel(orgId, out.map_level_id);
+  if (out.map_cell) out.map_cell = String(out.map_cell).trim().slice(0, 40) || null;
   // Osastoa ei valittu: päätellään laitteesta (urakoitsijan hakemuksissa aina näin)
   if (!out.department_id && out.equipment_id) out.department_id = equipmentDept(out.equipment_id) ?? out.department_id;
   return out;

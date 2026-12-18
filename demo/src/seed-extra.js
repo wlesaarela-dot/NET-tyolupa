@@ -3,6 +3,9 @@ const { q } = require('../../server/db');
 const fs = require('../shims/fs');
 const iso = (h) => new Date(Date.now() + h * 3600000).toISOString();
 const enc = (s) => new TextEncoder().encode(s);
+// Tehdaskartta: testilayout (kartta/esimerkki-layout-alakerta.pdf, 4000 px) ja sen ruudukko, reitit ja turvapisteet
+const MAP_PNG = [require('./map-alakerta.png'), require('./map-konetaso.png')];
+const MAP_LEVELS = require('./map-demo.json');
 
 const PID = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" font-family="Arial,sans-serif" font-size="14">
 <rect width="900" height="520" fill="#fff"/><g stroke="#111" stroke-width="2" fill="none">
@@ -59,4 +62,15 @@ module.exports = function seedExtra() {
   const dVesi = q.run(`INSERT INTO departments (org_id,name) VALUES (?,?)`, cust, 'Vedenkäsittely').lastInsertRowid;
   q.run(`UPDATE permits SET department_id=? WHERE number=?`, dKattila, `SL-${y}-0001`);
   q.run(`UPDATE permits SET department_id=? WHERE id=?`, dVesi, kl);
+  // Tehdaskartta: kaksi tasoa, laitteille sijainnit; luvat perivät sijainnin laitteelta
+  const levels = MAP_LEVELS.map((l, i) => {
+    const stored = `demo-map-${i + 1}.png`;
+    fs.writeBlob(stored, MAP_PNG[i]);
+    const f = q.run(`INSERT INTO files (org_id,plant_id,folder,original_name,stored_name,mime,size,uploaded_by) VALUES (?,?,?,?,?,?,?,?)`,
+      cust, plant, 'Tehdaskartta', `${l.name}.png`, stored, 'image/png', MAP_PNG[i].length, admin).lastInsertRowid;
+    return q.run(`INSERT INTO map_levels (org_id,plant_id,name,elevation,sort,file_id,width,height,data) VALUES (?,?,?,?,?,?,?,?,?)`,
+      cust, plant, l.name, l.elevation, i, f, 4000, 557, JSON.stringify(l.data)).lastInsertRowid;
+  });
+  q.run(`UPDATE equipment SET map_level_id=?, map_cell=? WHERE id=?`, levels[0], 'J17-18', p101);
+  q.run(`UPDATE equipment SET map_level_id=?, map_cell=? WHERE id=?`, levels[1], 'L-N/30-31', t01);
 };

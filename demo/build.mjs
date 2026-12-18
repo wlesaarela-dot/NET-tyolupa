@@ -15,7 +15,8 @@ const must = (s, re, to, label) => { if (!re.test(s)) throw new Error('Muunnos e
 const ICON = 'data:image/svg+xml;base64,' + Buffer.from(pub('icon.svg')).toString('base64');
 
 // --- app.js: selaimen ikkunat omiksi ikkunoiksi, teema omaan attribuuttiin, ei service workeria
-let app = pub('app.js');
+// Tehdaskartta (map-geo.js, map.js) samaan skriptiin ennen app.js:ää; PDF-tuonti ei ole demossa käytössä (kuvat toimivat)
+let app = pub('map-geo.js') + '\n' + pub('map.js') + '\n' + pub('app.js');
 app = app.replace(/(?<![\w.])confirm\(/g, 'await __confirm(').replace(/(?<![\w.])prompt\(/g, 'await __prompt(');
 app = app.replace(/dataset\.theme/g, 'dataset.appTheme').replace(/"icon\.svg"/g, `"${ICON}"`).replace(/onclick="print\(\)"/g, 'onclick="__print()"');
 app = must(app, /if \('serviceWorker' in navigator\) navigator\.serviceWorker\.register\('sw\.js'\)\.catch\(\(\) => \{\}\);/, '', 'sw');
@@ -38,11 +39,11 @@ const boardFn = `window.__BOARD_HTML = ${JSON.stringify(bHtml)};\nwindow.__board
 await esbuild.transform(boardFn, { loader: 'js' });
 
 // --- palvelin + demon ajonaikainen osa
-const build = crypto.createHash('sha1').update(fs.readFileSync(path.join(root, 'server', 'db.js'))).update(fs.readFileSync(path.join(root, 'server', 'seed.js'))).update(fs.readFileSync(path.join(here, 'src', 'seed-extra.js'))).digest('hex').slice(0, 10);
+const build = crypto.createHash('sha1').update(fs.readFileSync(path.join(root, 'server', 'db.js'))).update(fs.readFileSync(path.join(root, 'server', 'seed.js'))).update(fs.readFileSync(path.join(here, 'src', 'seed-extra.js'))).update(fs.readFileSync(path.join(here, 'src', 'map-demo.json'))).digest('hex').slice(0, 10);
 const alias = { 'node:sqlite': shim('node-sqlite.js'), express: shim('express.js'), multer: shim('multer.js'), crypto: shim('crypto.js'), 'web-push': shim('web-push.js'), fs: shim('fs.js'), path: shim('path.js') };
 const out = await esbuild.build({
   entryPoints: [path.join(here, 'src', 'entry.js')], bundle: true, write: false, format: 'iife', platform: 'browser', target: 'es2022', minify: true, legalComments: 'none',
-  alias, inject: [shim('globals.js')], loader: { '.wasm': 'binary' },
+  alias, inject: [shim('globals.js')], loader: { '.wasm': 'binary', '.png': 'binary' },
   define: { 'require.main': 'undefined', 'globalThis.__DEMO_BUILD': JSON.stringify(build) },
   logLevel: 'warning',
 });
