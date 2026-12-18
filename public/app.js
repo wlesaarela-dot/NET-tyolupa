@@ -2135,9 +2135,12 @@ function renderSos() {
         <label class="check"><input type="radio" name="sosWhere" value="" ${sos.elsewhere ? 'checked' : ''} ${sent ? 'disabled' : ''}> Olen muualla</label>
       </div>
       ${sos.elsewhere ? `<div class="grid cols-3 sos-loc">
-        <div class="field"><label>Taso</label><input data-sos-f="loc_level" ${sent ? 'disabled' : ''}></div>
-        <div class="field"><label>Pilari</label><input data-sos-f="loc_pillar" placeholder="esim. L/24" ${sent ? 'disabled' : ''}></div>
-        <div class="field"><label>Lähin ovi</label><input data-sos-f="loc_door" ${sent ? 'disabled' : ''}></div></div>` : ''}
+        <div class="field"><label>Taso</label>${cust.levels?.length
+    ? `<select data-sos-f="loc_level" ${sent ? 'disabled' : ''}><option value="">– valitse taso –</option>${cust.levels.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('')}</select>`
+    : `<input data-sos-f="loc_level" ${sent ? 'disabled' : ''}>`}</div>
+        <div class="field"><label>Pilari</label><input data-sos-f="loc_pillar" list="sosPillars" placeholder="esim. L/24" autocomplete="off" ${sent ? 'disabled' : ''}>
+          <datalist id="sosPillars">${(cust.pillars || []).map((p) => `<option value="${esc(p)}">`).join('')}</datalist></div>
+        <div class="field"><label>Lähin ovi</label><input data-sos-f="loc_door" ${sent ? 'disabled' : ''}><div class="hint" id="sosDoorHint"></div></div></div>` : ''}
       <div class="kind-btns sos-kinds" role="group" aria-label="Mitä tapahtui (valinnainen)">${Object.entries(c.kinds || SOS_DEFAULT.kinds).map(([k, l]) => `<button type="button" class="btn ${sos.kind === k ? 'on' : ''}" data-sos-kind="${k}" ${sent ? 'disabled' : ''}>${esc(l)}</button>`).join('')}</div>
       <div class="field"><input data-sos-f="note" placeholder="Lisätieto (valinnainen)" maxlength="500" ${sent ? 'disabled' : ''}></div>
       ${sent ? sosStatus(a) : sos.sending ? '<div class="alert info"><b>Lähetetään hälytystä…</b></div>' : `
@@ -2153,6 +2156,16 @@ function renderSos() {
   $('[data-sos-close]', el).onclick = closeSos;
   $('#sosCust', el)?.addEventListener('change', (e) => { sos.customerId = Number(e.target.value); renderSos(); });
   $$('input[name=sosWhere]', el).forEach((r) => (r.onchange = () => { sos.elsewhere = !r.value; if (r.value) sos.permitId = Number(r.value); renderSos(); }));
+  // Lähin ovi haetaan tehdaskartasta tason ja pilarin perusteella (kun kartta on käytössä); kenttää voi korjata käsin
+  const findDoor = async () => {
+    const lv = $('[data-sos-f=loc_level]', el)?.value, pl = $('[data-sos-f=loc_pillar]', el)?.value.trim(), door = $('[data-sos-f=loc_door]', el);
+    if (!ME || !lv || !pl || !door || (door.value && !door.dataset.auto)) return;
+    const r = await api(`api/alarm/nearest?customer_id=${encodeURIComponent(cust.id || '')}&level=${encodeURIComponent(lv)}&pillar=${encodeURIComponent(pl)}`).catch(() => null);
+    if (r?.door && sos) { door.value = r.door; door.dataset.auto = '1'; $('#sosDoorHint', el).textContent = `Kartalta${r.meters ? `, noin ${Math.round(r.meters)} m` : ''}`; }
+  };
+  $('[data-sos-f=loc_level]', el)?.addEventListener('change', findDoor);
+  $('[data-sos-f=loc_pillar]', el)?.addEventListener('change', findDoor);
+  $('[data-sos-f=loc_door]', el)?.addEventListener('input', (e) => { delete e.target.dataset.auto; $('#sosDoorHint', el).textContent = ''; });
   $$('[data-sos-kind]', el).forEach((b) => (b.onclick = () => { sos.kind = sos.kind === b.dataset.sosKind ? null : b.dataset.sosKind; renderSos(); }));
   $('#sosCancel', el)?.addEventListener('click', sosCancel);
   const slide = $('#sosSlide', el);

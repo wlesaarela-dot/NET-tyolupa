@@ -70,6 +70,9 @@ test('Hälytä apua: protokolla, hälytys, kuittaus ja peruutus', async () => {
   assert.equal(ctx.customers.length, 1);
   assert.equal(ctx.customers[0].numbers[0].label, 'Tehtaan palokunta');
   assert.equal(ctx.customers[0].safety, 'Kokoontumispaikka: pääportin parkkipaikka');
+  // Pikavalinnat: luvilla käytetyt tasot ja pilarit
+  assert.deepEqual(ctx.customers[0].levels, ['Alakerta']);
+  assert.deepEqual(ctx.customers[0].pillars, ['L/24']);
   assert.equal(ctx.permits.length, 1);
   assert.equal(ctx.permits[0].pillar, 'L/24');
   assert.equal(ctx.permits[0].callpoint, 'Pilari L/22');
@@ -129,7 +132,10 @@ test('Hälytä apua: protokolla, hälytys, kuittaus ja peruutus', async () => {
   const b = r.body;
   assert.equal(b.elsewhere, true);
   assert.equal(b.location, 'Taso +7,5 · pilari J/40');
-  assert.equal(b.recipients.length, 2); // ilman lupaa: vain asetusten roolit (työnjohtaja, operaattori)
+  assert.equal(b.recipients.length, 2);
+  // Tasot korkeusjärjestyksessä (numerolliset ensin), lähin ovi tyhjä ilman karttaa
+  assert.deepEqual((await worker('GET', '/api/alarm/context')).body.customers[0].levels, ['+7,5', 'Alakerta']);
+  assert.deepEqual((await worker('GET', `/api/alarm/nearest?customer_id=${me.org.id}&level=%2B7,5&pillar=J/40`)).body, { door: null }); // ilman lupaa: vain asetusten roolit (työnjohtaja, operaattori)
   assert.equal((await op('POST', `/api/alarms/${b.id}/cancel`)).status, 403);
   assert.equal((await op('POST', `/api/alarms/${b.id}/close`, { reason: 'Ensiapu annettu' })).body.status, 'closed');
   // Tehdas, johon työntekijää ei ole liitetty, ei kelpaa
