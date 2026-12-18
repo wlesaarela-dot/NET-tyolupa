@@ -298,13 +298,18 @@ async function viewMapLevel(id, query) {
       const kinds = (tab.kinds || []).map((k) => `<button type="button" class="pal ${st.sub === 'route' && st.rkind === k ? 'on' : ''}" data-rk="${k}">
         <svg viewBox="0 0 40 12" width="40" height="12"><line x1="2" y1="6" x2="38" y2="6" stroke="${k === 'exit' ? '#00824A' : '#1A61A8'}" stroke-width="${k === 'side' ? 2 : 5}" ${k === 'exit' ? 'stroke-dasharray="6 3"' : ''}/></svg> Piirrä: ${esc(MG().ROUTE_KINDS[k])}</button>`).join('');
       const types = (tab.types || []).map((k) => `<button type="button" class="pal ${st.sub === 'point' && st.ptype === k ? 'on' : ''}" draggable="true" data-pt="${k}">${pointLegend(k)} ${esc(T[k].label)}</button>`).join('');
-      box.innerHTML = `<div class="palette">${kinds}${types}${tab.kinds ? '<button type="button" class="btn small primary" id="rdone">Viiva valmis</button><button type="button" class="btn small" id="rcancel">Peru viiva</button>' : ''}</div>
+      box.innerHTML = `<div class="palette">${kinds}${types}${tab.kinds ? '<button type="button" class="btn small primary" id="rdone">Viiva valmis</button><button type="button" class="btn small" id="rcancel">Peru viiva</button><button type="button" class="btn small danger" id="rclear">Tyhjennä tämän välilehden reitit</button>' : ''}</div>
         <p class="hint">${tab.types ? 'Raahaa kohde kartalle tai valitse se ja klikkaa paikka. Olemassa olevaa pistettä voi raahata. Klikkaa pistettä muuttaaksesi tunnusta tai lisätietoa (esim. ovityyppi). ' : ''}
           ${tab.kinds ? 'Viiva: klikkaa kulmat järjestyksessä ja paina Viiva valmis (tai Enter). Aloita tai lopeta viiva toisen reitin päälle, niin reitit yhdistyvät. ' : ''}${tab.help || ''}</p>`;
       $$('[data-rk]', box).forEach((b) => b.onclick = () => { st.sub = 'route'; st.rkind = b.dataset.rk; toolPanel(); draw(); });
       $$('[data-pt]', box).forEach((b) => {
         b.onclick = () => { if (st.draft.length) finishRoute(); st.sub = 'point'; st.ptype = b.dataset.pt; toolPanel(); };
         b.ondragstart = (e) => { e.dataTransfer.setData('text/plain', b.dataset.pt); e.dataTransfer.effectAllowed = 'copy'; };
+      });
+      $('#rclear')?.addEventListener('click', async () => {
+        const n = d.routes.filter((r) => tab.kinds.includes(r.k)).length;
+        if (!n || !confirm(`Poistetaanko ${n} reittiä tältä välilehdeltä? Kumoa palauttaa ne.`)) return;
+        snapshot(); d.routes = d.routes.filter((r) => !tab.kinds.includes(r.k)); draw();
       });
       $('#rdone')?.addEventListener('click', finishRoute); $('#rcancel')?.addEventListener('click', () => { st.draft = []; draw(); });
     } else if (st.tool === 'erase') {
