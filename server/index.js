@@ -1076,7 +1076,7 @@ api.post('/nets/:id/release-request', need(isManager), wrap((req, res) => {
     recipients.push(...q.all(`SELECT user_id FROM permit_workers WHERE permit_id=?`, p.id).map((r) => r.user_id));
     if (p.contractor_id) recipients.push(...orgUsers(p.contractor_id, ['contractor_admin']));
   }
-  notify(recipients, { title: `⚠ NET-tila ${n.number} aiotaan purkaa`, body: `${n.title}. Syy: ${reason}. Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.`, link: `#/nets/${n.id}`, level: 'danger' });
+  notify(recipients, { title: `⚠ NET-tila ${n.number} aiotaan purkaa`, body: `${n.title}. Syy: ${reason}. Lopeta työt turvallisesti ja ilmoita työ valmiiksi.`, link: `#/nets/${n.id}`, level: 'danger' });
   notify(orgUsers(n.org_id, ['operator', 'supervisor', 'admin']).filter((u) => u !== req.user.id), { title: `NET ${n.number}: purkupyyntö lähetetty`, body: reason, link: `#/nets/${n.id}`, level: 'warning', push: false });
   audit(req.user, 'net', n.id, 'release_request', { reason });
   netChanged(n);
@@ -1135,6 +1135,7 @@ function permitDetails(p) {
     customer_name: q.get(`SELECT name FROM orgs WHERE id=?`, p.org_id)?.name,
     created_by_name: name(p.created_by), approved_by_name: name(p.approved_by), completed_by_name: name(p.completed_by),
     created_by_phone: phone(p.created_by), approved_by_phone: phone(p.approved_by),
+    done_reported_by_name: name(p.done_reported_by),
     // Hätätilanteessa: tehtaan hälytysnumerot ja osoite luvan näkymään ja tulosteeseen
     emergency: (({ numbers, address }) => ({ numbers, address }))(alarms.protocol(p.org_id)),
     net,
@@ -1238,7 +1239,7 @@ api.post('/permits', need((u) => isCustomer(u) || u.role === 'contractor_admin')
   permitChanged(p);
   res.json(permitDetails(p));
 }));
-api.get('/permits/:id', wrap((req, res) => res.json(permitDetails(loadPermit(req)))));
+api.get('/permits/:id', wrap((req, res) => { const p = loadPermit(req); res.json({ ...permitDetails(p), can_close: canClosePermit(req.user, p) }); }));
 // Hälytä apua (server/alarms.js)
 alarms(api, { wrap, need, fail, isCustomer, isManager, linkedCustomerIds, canSeePermit });
 api.put('/permits/:id', wrap((req, res) => {
@@ -1272,10 +1273,23 @@ api.post('/permits/:id/approve', need(isManager), wrap((req, res) => {
   permitChanged(p);
   res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
 }));
-// Työ kuitataan valmiiksi (työntekijä, urakoitsija tai tilaaja)
+// Luvan sulkeminen (työ valmis): vain luvan laatija, myöntäjä tai vuoromestari (rooli Työnjohtaja).
+// Pääkäyttäjä ei sulje toisten lupia (hän ylläpitää järjestelmää). Muut ilmoittavat työn valmiiksi.
+const canClosePermit = (u, p) => u.id === p.created_by || u.id === p.approved_by || (u.role === 'supervisor' && u.org_id === p.org_id);
+api.post('/permits/:id/report-done', wrap((req, res) => {
+  const p = loadPermit(req);
+  if (p.status !== 'approved') fail('Vain myönnetyn työluvan voi ilmoittaa valmiiksi');
+  q.run(`UPDATE permits SET done_reported_by=?, done_reported_at=? WHERE id=?`, req.user.id, nowIso(), p.id);
+  notify([p.created_by, p.approved_by, ...orgUsers(p.org_id, ['supervisor'])].filter((x) => x !== req.user.id),
+    { title: `Työ ilmoitettu valmiiksi: ${p.number}`, body: `${p.title} – ${req.user.name}. Tarkista työkohde ja sulje lupa.`, link: `#/permits/${p.id}` });
+  audit(req.user, 'permit', p.id, 'report_done');
+  permitChanged(p);
+  res.json(permitDetails(q.get(`SELECT * FROM permits WHERE id=?`, p.id)));
+}));
 api.post('/permits/:id/complete', wrap((req, res) => {
   const p = loadPermit(req);
   if (p.status !== 'approved') fail('Vain myönnetyn työluvan voi kuitata valmiiksi');
+  if (!canClosePermit(req.user, p)) fail('Luvan sulkee laatija, myöntäjä tai vuoromestari. Ilmoita työ valmiiksi, niin he saavat tiedon.', 403);
   q.run(`UPDATE permits SET status='completed', completed_by=?, completed_at=? WHERE id=?`, req.user.id, nowIso(), p.id);
   notify([p.created_by, p.approved_by, ...orgUsers(p.org_id, ['supervisor'])].filter((x) => x !== req.user.id),
     { title: `Työlupa ${p.number} kuitattu valmiiksi`, body: `${p.title} – ${req.user.name}`, link: `#/permits/${p.id}`, level: 'success' });

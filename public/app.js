@@ -67,7 +67,7 @@ const NET_STATUS = { draft: ['Luonnos', 'info'], scheduled: ['Aikataulutettu', '
 const POINT_STATUS = { pending: ['Odottaa lukitusta', 'muted'], isolated: ['Lukittu', 'warn'], verified: ['0-energia varmistettu', 'ok'], removed: ['Lukitus poistettu', 'info'] };
 const SITE_STATUS = { pending: ['Odottaa käsittelyä', 'warn'], approved: ['Hyväksytty', 'ok'], rejected: ['Hylätty', 'danger'], revoked: ['Peruttu', 'muted'] };
 const HOUR_STATUS = { submitted: ['Odottaa kuittausta', 'warn'], approved: ['Kuitattu', 'ok'], rejected: ['Hylätty', 'danger'] };
-const ROLES = { admin: 'Pääkäyttäjä', supervisor: 'Työnjohtaja', engineer: 'Tuotannon insinööri', operator: 'Operaattori (kenttälukitsija)', contractor_admin: 'Urakoitsijan pääkäyttäjä', worker: 'Työntekijä' };
+const ROLES = { admin: 'Pääkäyttäjä', supervisor: 'Työnjohtaja (vuoromestari)', engineer: 'Tuotannon insinööri', operator: 'Operaattori (kenttälukitsija)', contractor_admin: 'Urakoitsijan pääkäyttäjä', worker: 'Työntekijä' };
 const ENERGY = ['Sähkö', 'Paine', 'Hydrauliikka', 'Pneumatiikka', 'Lämpö', 'Kemikaali', 'Mekaaninen / painovoima', 'Säteily', 'Muu'];
 const METHODS = ['Lukitus + jännitteettömyyden toteaminen', 'Turvakytkin', 'Venttiilin lukitus kiinni', 'Sokeointi / laipan irrotus', 'Paineen poisto ja toteaminen', 'Tyhjennys ja huuhtelu', 'Mekaaninen tuenta / salpaus', 'Muu'];
 
@@ -708,12 +708,14 @@ async function viewPermit(id, _, soft) {
   const fv = p.checklist?.v === 2 ? p.checklist.f || {} : null;
   (soft ? keepScroll : main)(`${backBtn('#/permits')}<div class="print-head printonly">${LOGO}<span>Työlupa ${esc(p.number || '')}</span></div>
     <div class="topbar"><h1>${permitIcons(p)} ${esc(p.number || p.template_name || '')} ${esc(p.title)}</h1>${permitStatusTag(p)}</div>
-    ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä työtä ole kuitattu valmiiksi.</b> Kuittaa työ valmiiksi tai jatka voimassaoloa.${p.workers.some((w) => w.phone) ? ` Soita työntekijälle: ${p.workers.filter((w) => w.phone).map((w) => `${esc(w.name)} ${callLink(w.name, w.phone)}`).join(', ')}` : ''}</div>` : ''}
-    ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkupyynnön.</b> Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.</div>` : ''}
+    ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä lupaa ole suljettu.</b> ${p.can_close ? "Sulje lupa tai jatka voimassaoloa." : "Ilmoita työ valmiiksi tai pyydä jatkoa."}${p.workers.some((w) => w.phone) ? ` Soita työntekijälle: ${p.workers.filter((w) => w.phone).map((w) => `${esc(w.name)} ${callLink(w.name, w.phone)}`).join(', ')}` : ''}</div>` : ''}
+    ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkupyynnön.</b> Lopeta työt turvallisesti ja ilmoita työ valmiiksi.</div>` : ''}
+    ${p.status === 'approved' && p.done_reported_at && p.can_close ? `<div class="alert info"><b>${esc(p.done_reported_by_name || '')} ilmoitti työn valmiiksi ${fmt(p.done_reported_at)}.</b> Tarkista työkohde ja sulje lupa.</div>` : ''}
     ${p.blockers.length ? `<div class="alert ${p.status === 'waiting_net' ? 'warn' : 'info'}"><b>${p.status === 'waiting_net' ? 'Työlupa odottaa NET-tilaa.' : 'Ennen myöntämistä:'}</b><ul>${p.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
     <div class="actions" style="margin-bottom:1rem">
       ${isManager() && ['draft', 'waiting_net'].includes(p.status) ? `<button class="btn ok big" id="approve" ${p.blockers.length ? 'disabled' : ''}>✔ Myönnä työlupa</button>` : ''}
-      ${p.status === 'approved' ? '<button class="btn primary big" id="complete">✔ Kuittaa työ valmiiksi</button>' : ''}
+      ${p.status === 'approved' && p.can_close ? '<button class="btn primary big" id="complete">✔ Sulje lupa: työ valmis</button>' : ''}
+      ${p.status === 'approved' && !p.can_close ? `<button class="btn primary big" id="reportDone">${p.done_reported_at ? '✔ Ilmoitettu valmiiksi, ilmoita uudelleen' : '✔ Ilmoita työ valmiiksi'}</button>` : ''}
       ${isManager() && p.status === 'approved' ? '<button class="btn" id="extend">Jatka voimassaoloa</button>' : ''}
       ${editable ? `<a class="btn" href="#/permits/${id}/edit">Muokkaa</a>` : ''}
       ${isManager() && p.status !== 'template' ? '<button class="btn" id="tpl">Tallenna pohjaksi</button>' : ''}
@@ -733,6 +735,7 @@ async function viewPermit(id, _, soft) {
         <dt>Voimassa</dt><dd>${fmt(p.valid_from)} – ${fmt(p.valid_to)}</dd>
         <dt>Laatija</dt><dd>${esc(p.created_by_name || '–')} ${callLink(p.created_by_name, p.created_by_phone)}</dd>
         <dt>Myöntäjä</dt><dd>${p.approved_by_name ? `${esc(p.approved_by_name)}, ${fmt(p.approved_at)} ${callLink(p.approved_by_name, p.approved_by_phone)}` : '–'}</dd>
+        ${p.done_reported_at && p.status === 'approved' ? `<dt>Ilmoitettu valmiiksi</dt><dd>${esc(p.done_reported_by_name || '')}, ${fmt(p.done_reported_at)}</dd>` : ''}
         <dt>Kuitattu valmiiksi</dt><dd>${p.completed_by_name ? `${esc(p.completed_by_name)}, ${fmt(p.completed_at)}` : '–'}</dd>
       </dl>${p.description ? `<h3>Kuvaus</h3><p style="white-space:pre-wrap">${esc(p.description)}</p>` : ''}</div>
       <div>
@@ -748,6 +751,7 @@ async function viewPermit(id, _, soft) {
     ${permitPrintSigns(p)}`);
   const reload = () => viewPermit(id, {}, true);
   $('#approve')?.addEventListener('click', async () => { if (await act(() => api(`api/permits/${id}/approve`, { method: 'POST' }), 'Työlupa myönnetty')) reload(); });
+  $('#reportDone')?.addEventListener('click', async () => { if (await confirm('Ilmoitetaanko työ valmiiksi? Luvan laatija, myöntäjä ja vuoromestari saavat ilmoituksen ja sulkevat luvan.') && await act(() => api(`api/permits/${id}/report-done`, { method: 'POST' }), 'Työ ilmoitettu valmiiksi')) reload(); });
   $('#complete')?.addEventListener('click', async () => { if (confirm('Kuitataanko työ valmiiksi? Työalue on siivottu ja työ on päättynyt.') && await act(() => api(`api/permits/${id}/complete`, { method: 'POST' }), 'Työ kuitattu valmiiksi')) reload(); });
   $('#cancel')?.addEventListener('click', async () => { if (confirm('Perutaanko työlupa?') && await act(() => api(`api/permits/${id}/cancel`, { method: 'POST' }), 'Työlupa peruttu')) reload(); });
   $('#delTpl')?.addEventListener('click', async () => { if (confirm('Poistetaanko pohja?') && await act(() => api(`api/permits/${id}`, { method: 'DELETE' }), 'Pohja poistettu')) location.hash = '#/templates'; });
