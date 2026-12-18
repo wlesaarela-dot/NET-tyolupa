@@ -88,10 +88,15 @@ function gridSvg(grid, s, box) {
   for (const a of grid.y || []) if (a.p >= y0 && a.p <= y0 + h) out += `<line x1="${x0}" y1="${a.p}" x2="${x0 + w}" y2="${a.p}" stroke="#C8102E" stroke-width="${s * 0.04}" stroke-dasharray="${s * 0.3} ${s * 0.15}" opacity=".7"/>${bub(x0 + r * 1.2, a.p, a.l)}`;
   return out;
 }
+// Työkohde: pilariväli punaisella rajattuna ja iso punainen sijaintineula ("olet tässä")
 function workSvg(rect, s) {
-  return `<rect x="${rect.x1}" y="${rect.y1}" width="${rect.x2 - rect.x1}" height="${rect.y2 - rect.y1}" fill="rgba(26,97,168,.22)" stroke="#1A61A8" stroke-width="${s * 0.12}"/>
-    <circle cx="${rect.cx}" cy="${rect.cy}" r="${s * 0.32}" fill="#1A61A8" stroke="#fff" stroke-width="${s * 0.07}"/>
-    <text x="${rect.cx}" y="${rect.y1 - s * 0.25}" font-size="${s * 0.45}" text-anchor="middle" font-weight="800" fill="#1A61A8" stroke="#fff" stroke-width="${s * 0.1}" paint-order="stroke" font-family="system-ui,sans-serif">TYÖKOHDE</text>`;
+  const x = rect.cx, y = rect.cy, R = s * 1.05, H = s * 3;
+  const pin = `M${x},${y} C${x - R * 0.35},${y - H * 0.45} ${x - R},${y - H * 0.55} ${x - R},${y - H + R} A${R},${R} 0 1 1 ${x + R},${y - H + R} C${x + R},${y - H * 0.55} ${x + R * 0.35},${y - H * 0.45} ${x},${y}Z`;
+  return `<rect x="${rect.x1}" y="${rect.y1}" width="${rect.x2 - rect.x1}" height="${rect.y2 - rect.y1}" fill="rgba(200,16,46,.16)" stroke="#C8102E" stroke-width="${s * 0.12}" stroke-dasharray="${s * 0.35} ${s * 0.18}"/>
+    <ellipse cx="${x}" cy="${y}" rx="${R * 0.55}" ry="${R * 0.2}" fill="rgba(0,0,0,.3)"/>
+    <path d="${pin}" fill="#C8102E" stroke="#fff" stroke-width="${s * 0.1}" stroke-linejoin="round"/>
+    <circle cx="${x}" cy="${y - H + R}" r="${R * 0.42}" fill="#fff"/>
+    <text x="${x}" y="${y - H - s * 0.25}" font-size="${s * 0.7}" text-anchor="middle" font-weight="800" fill="#C8102E" stroke="#fff" stroke-width="${s * 0.14}" paint-order="stroke" font-family="system-ui,sans-serif">TYÖKOHDE</text>`;
 }
 function pathSvg(path, s, alt = false) {
   const id = 'arr' + Math.random().toString(36).slice(2, 7);
@@ -229,9 +234,9 @@ async function viewMapLevel(id, query) {
     let out = routesSvg(d.routes, S);
     if (near?.exit2) out += pathSvg(near.exit2.path, S, true);
     if (near?.exit) out += pathSvg(near.exit.path, S);
-    if (rect) out += workSvg(rect, S);
     const hot = new Set(Object.values(near || {}).map((n) => n.target));
     out += d.points.map((p) => pointSvg(p, S, hot.has(p) ? `<circle r="${S * 0.95}" fill="none" stroke="#1A61A8" stroke-width="${S * 0.12}"/>` : '')).join('');
+    if (rect) out += workSvg(rect, S);
     if (st.draft.length) out += `<polyline points="${polyPts(st.draft)}" fill="none" stroke="${st.rkind === 'exit' ? '#00824A' : '#1A61A8'}" stroke-width="${S * (st.rkind === 'side' ? 0.08 : 0.18)}" stroke-dasharray="${S * 0.3}"/>${st.draft.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="${S * 0.18}" fill="#C8102E"/>`).join('')}`;
     if (st.showGrid || st.tool === 'grid') out += gridSvg(d.grid, S, st.vb);
     ov.innerHTML = out;
@@ -562,9 +567,9 @@ async function mountPermitMap(p) {
   const hot = new Set(Object.values(near).map((n) => n.target));
   const svg = `<svg class="pmapsvg" xmlns="http://www.w3.org/2000/svg" viewBox="${vb.join(' ')}" preserveAspectRatio="xMidYMid meet">
     ${l.file_id ? `<image href="${mapImg(l)}" x="0" y="0" width="${l.width}" height="${l.height}"/>` : ''}
-    ${routesSvg(d.routes.filter((r) => r.k === 'exit'), S)}${near.exit2 ? pathSvg(near.exit2.path, S, true) : ''}${near.exit ? pathSvg(near.exit.path, S) : ''}${workSvg(rect, S)}
+    ${routesSvg(d.routes.filter((r) => r.k === 'exit'), S)}${near.exit2 ? pathSvg(near.exit2.path, S, true) : ''}${near.exit ? pathSvg(near.exit.path, S) : ''}
     ${d.points.map((pt) => pointSvg(pt, S, hot.has(pt) ? `<circle r="${S * 0.95}" fill="none" stroke="#1A61A8" stroke-width="${S * 0.12}"/>` : '')).join('')}
-    ${gridSvg(d.grid, S, vb)}</svg>`;
+    ${gridSvg(d.grid, S, vb)}${workSvg(rect, S)}</svg>`;
   box.innerHTML = `${head}<div class="pmapgrid"><div>${svg}
       <div class="muted small noprint"><a href="#/maps/${l.id}?cell=${encodeURIComponent(p.map.cell)}">Avaa koko kartta</a></div></div>
     <div>${nearTable(d.grid, near, (px) => (ppm ? `${Math.round(px / ppm)} m` : ''))}
