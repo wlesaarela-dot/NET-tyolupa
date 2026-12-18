@@ -463,3 +463,4 @@ a.call { white-space: nowrap; font-weight: 600; }
 a.call { display: inline-block; }
 dl.kv dd { min-width: 0; overflow-wrap: anywhere; }
 .main { min-width: 0; }
+body.sos-open #toasts { display: none; } /* ilmoitukset eivät peitä liukukytkintä; hälytyksen tila näkyy näkymässä */

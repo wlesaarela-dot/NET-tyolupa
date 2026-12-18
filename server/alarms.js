@@ -33,11 +33,32 @@ function permitLocation(p, withSafety = false) {
 }
 const locText = (a) => [a.loc_level && `Taso ${a.loc_level}`, a.loc_pillar && `pilari ${a.loc_pillar}`, a.loc_door && `lähin ovi ${a.loc_door}`].filter(Boolean).join(' · ');
 
+/** Tasot korkeusjärjestykseen: numero tekstistä (esim. "+7,5", "kerros 8", "-1"), muut perään alkuperäisessä järjestyksessä. */
+function sortLevels(list) {
+  const num = (s) => { const m = String(s).replace(',', '.').match(/[-+]?\d+(\.\d+)?/); return m ? Number(m[0]) : null; };
+  return list.map((v, i) => ({ v, i, n: num(v) })).sort((a, b) => (a.n === null) - (b.n === null) || (a.n ?? 0) - (b.n ?? 0) || a.i - b.i).map((x) => x.v);
+}
+/** Pikavalinnat "Olen muualla" -sijainnille: tehdaskartan tasot (jos käytössä) sekä luvilla ja hälytyksissä käytetyt tasot ja pilarit. */
+function quickPlaces(orgId) {
+  const uniq = (list) => [...new Set(list.map((x) => String(x ?? '').trim()).filter(Boolean))];
+  let mapLevels = [];
+  try { mapLevels = q.all(`SELECT name FROM map_levels WHERE org_id=? ORDER BY id`, orgId).map((r) => r.name); } catch { /* kartta ei käytössä */ }
+  const used = (key, col) => q.all(`SELECT v FROM (SELECT json_extract(checklist, '$.f."info.${key}"') v, id FROM permits WHERE org_id=? AND json_valid(checklist)
+      UNION ALL SELECT ${col} v, id FROM alarms WHERE org_id=?) WHERE v IS NOT NULL AND v!='' GROUP BY v ORDER BY COUNT(*) DESC, MAX(id) DESC LIMIT 40`, orgId, orgId).map((r) => r.v);
+  // Kartan tasot ovat tehtaan omassa järjestyksessä; muuten järjestetään korkeuden mukaan
+  const levels = mapLevels.length ? uniq([...mapLevels, ...sortLevels(uniq(used('level', 'loc_level')))]) : sortLevels(uniq(used('level', 'loc_level')));
+  return { levels: levels.slice(0, 40), pillars: uniq(used('pillar', 'loc_pillar')) };
+}
+/** Lähin ovi tason ja pilarin perusteella tehdaskartasta (server/map.js nearestDoor), jos kartta on käytössä. */
+function nearestDoor(orgId, level, pillar) {
+  try { return MAP?.nearestDoor?.(q, orgId, level, pillar) || null; } catch (e) { console.error(e); return null; }
+}
+
 /** Asiakkaan hälytysprotokolla, joka näytetään hälytysnäkymässä (myös urakoitsijan työntekijälle). */
 function protocol(orgId) {
   const s = S.orgSettings(orgId);
   const org = q.get(`SELECT id,name FROM orgs WHERE id=?`, orgId);
-  return { id: org.id, name: org.name, numbers: s.alarmNumbers, address: s.alarmAddress, instructions: s.alarmInstructions, safety: s.alarmSafetyInfo };
+  return { id: org.id, name: org.name, numbers: s.alarmNumbers, address: s.alarmAddress, instructions: s.alarmInstructions, safety: s.alarmSafetyInfo, ...quickPlaces(org.id) };
 }
 
 /** Kenelle hälytys lähtee: asetusten roolit ja nimetyt henkilöt, luvan myöntäjä ja laatija, urakoitsijan pääkäyttäjä. */
@@ -121,6 +142,14 @@ module.exports = function mountAlarms(api, { wrap, need, fail, isCustomer, isMan
     res.json({ customers: linkedCustomerIds(u).map(protocol), permits, kinds: KINDS, open: mine, user_id: u.id });
   }));
 
+  // Lähin ovi kartalta (Olen muualla: taso valitaan, pilari kirjoitetaan)
+  api.get('/alarm/nearest', wrap((req, res) => {
+    const orgId = Number(req.query.customer_id) || linkedCustomerIds(req.user)[0];
+    if (!linkedCustomerIds(req.user).includes(orgId)) fail('Tehdasta ei löytynyt', 404);
+    const d = nearestDoor(orgId, clean(req.query.level), clean(req.query.pillar));
+    res.json(d ? { door: d.label || d.door || null, cell: d.cell || null, meters: d.meters ?? null } : { door: null });
+  }));
+
   api.post('/alarms', wrap((req, res) => {
     const u = req.user, b = req.body;
     const clientId = clean(b.client_id, 64);
@@ -140,6 +169,11 @@ module.exports = function mountAlarms(api, { wrap, need, fail, isCustomer, isMan
     const loc = permit && !b.elsewhere ? permitLocation(permit) : {};
     const kind = KINDS[b.kind] ? b.kind : null;
     const recipients = recipientsFor(orgId, permit, u.id);
+    // Olen muualla ilman ovea: haetaan lähin ovi kartalta, jos mahdollista
+    if (elsewhere && !clean(b.loc_door) && clean(b.loc_level) && clean(b.loc_pillar)) {
+      const d = nearestDoor(orgId, clean(b.loc_level), clean(b.loc_pillar));
+      if (d) b.loc_door = d.label || d.door;
+    }
     const r = q.run(`INSERT INTO alarms (org_id,user_id,permit_id,kind,loc_level,loc_pillar,loc_door,elsewhere,note,recipients,client_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       orgId, u.id, permit?.id ?? null, kind, clean(b.loc_level) ?? loc.level ?? null, clean(b.loc_pillar) ?? loc.pillar ?? null, clean(b.loc_door) ?? loc.door ?? null,
       elsewhere ? 1 : 0, clean(b.note, 500), JSON.stringify(recipients), clientId, S.nowIso());

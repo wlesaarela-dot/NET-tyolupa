@@ -288,6 +288,9 @@ addColumn('net_forms', 'planned_start', 'TEXT');
 addColumn('net_forms', 'planned_end', 'TEXT');
 addColumn('net_forms', 'scheduled_by', 'INTEGER REFERENCES users(id)');
 addColumn('net_forms', 'scheduled_at', 'TEXT');
+// Työntekijän tai urakoitsijan ilmoitus "työ valmis": luvan sulkee laatija, myöntäjä tai vuoromestari
+addColumn('permits', 'done_reported_by', 'INTEGER REFERENCES users(id)');
+addColumn('permits', 'done_reported_at', 'TEXT');
 addColumn('net_forms', 'end_warned', 'INTEGER NOT NULL DEFAULT 0'); // muistutus ohitetusta purkuajasta lähetetty
 // Uusi rooli 'engineer' (tuotannon insinööri): SQLite ei osaa muuttaa CHECK-ehtoa, joten
 // users-taulu rakennetaan uudelleen (SQLiten ohjeen mukainen 12 askeleen menettely).

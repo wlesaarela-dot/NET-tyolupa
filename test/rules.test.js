@@ -122,7 +122,15 @@ test('koko työlupa- ja NET-prosessi säännöt mukaan lukien', async () => {
   assert.equal(sum.find((s) => s.work_number === 'WO-1').warnings, 1);
 
   // Työ kuitataan valmiiksi → NET voidaan purkaa
-  assert.equal((await worker('POST', `/api/permits/${permit.id}/complete`)).body.status, 'completed');
+  // Työntekijä ilmoittaa työn valmiiksi, luvan sulkee laatija, myöntäjä tai vuoromestari
+  assert.equal((await worker('POST', `/api/permits/${permit.id}/complete`)).status, 403);
+  assert.equal((await op('POST', `/api/permits/${permit.id}/complete`)).status, 403);
+  r = await worker('POST', `/api/permits/${permit.id}/report-done`);
+  assert.equal(r.body.done_reported_by_name, 'Wille');
+  assert.ok((await cust('GET', '/api/notifications')).body.some((n) => n.title.startsWith('Työ ilmoitettu valmiiksi')));
+  assert.equal((await worker('GET', `/api/permits/${permit.id}`)).body.can_close, false);
+  assert.equal((await cust('GET', `/api/permits/${permit.id}`)).body.can_close, true);
+  assert.equal((await cust('POST', `/api/permits/${permit.id}/complete`)).body.status, 'completed');
   for (const p of pts) assert.equal((await op('POST', `/api/nets/${net.id}/points/${p.id}/remove`)).status, 200);
   assert.equal((await op('GET', `/api/nets/${net.id}`)).body.status, 'released');
 

@@ -50,6 +50,7 @@ Ilman `DEV_MODE`-muuttujaa (oletus) oikea kirjautuminen on käytössä, eikä ro
   - Jos työluvassa on valittu "NET-tila vaaditaan", lupa jää tilaan *Odottaa NET-tilaa*, eikä sitä voi myöntää ennen kuin NET on merkitty valmiiksi.
   - NET-tilan voi merkitä valmiiksi vasta, kun kaikki kohdat on lukittu ja varmistettu.
   - NET-tilan lukituksia ei voi poistaa ennen kuin kaikki siihen liitetyt työluvat on kuitattu valmiiksi (tai peruttu).
+  - Työluvan sulkee (työ valmis) vain luvan laatija, myöntäjä tai vuoromestari (rooli Työnjohtaja). Pääkäyttäjä ylläpitää järjestelmää eikä sulje toisten lupia. Työntekijä ja urakoitsija ilmoittavat työn valmiiksi, ja sulkijat saavat siitä ilmoituksen.
   - Työlupaa ei voi myöntää urakoitsijan henkilölle ilman voimassa olevaa työmaalupaa koko luvan ajalle. Vaatimuksen voi kytkeä pois asetuksista.
   - Vanhenevista ja vanhentuneista, kuittaamattomista luvista lähtee ilmoitus (varoitusaika asetuksissa).
   - Tuntikirjauksesta tulee varoitus, jos työntekijällä ei ollut työnumerolle voimassa olevaa työlupaa koko ajalle.

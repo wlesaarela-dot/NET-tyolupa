@@ -67,7 +67,7 @@ const NET_STATUS = { draft: ['Luonnos', 'info'], scheduled: ['Aikataulutettu', '
 const POINT_STATUS = { pending: ['Odottaa lukitusta', 'muted'], isolated: ['Lukittu', 'warn'], verified: ['0-energia varmistettu', 'ok'], removed: ['Lukitus poistettu', 'info'] };
 const SITE_STATUS = { pending: ['Odottaa käsittelyä', 'warn'], approved: ['Hyväksytty', 'ok'], rejected: ['Hylätty', 'danger'], revoked: ['Peruttu', 'muted'] };
 const HOUR_STATUS = { submitted: ['Odottaa kuittausta', 'warn'], approved: ['Kuitattu', 'ok'], rejected: ['Hylätty', 'danger'] };
-const ROLES = { admin: 'Pääkäyttäjä', supervisor: 'Työnjohtaja', engineer: 'Tuotannon insinööri', operator: 'Operaattori (kenttälukitsija)', contractor_admin: 'Urakoitsijan pääkäyttäjä', worker: 'Työntekijä' };
+const ROLES = { admin: 'Pääkäyttäjä', supervisor: 'Työnjohtaja (vuoromestari)', engineer: 'Tuotannon insinööri', operator: 'Operaattori (kenttälukitsija)', contractor_admin: 'Urakoitsijan pääkäyttäjä', worker: 'Työntekijä' };
 const ENERGY = ['Sähkö', 'Paine', 'Hydrauliikka', 'Pneumatiikka', 'Lämpö', 'Kemikaali', 'Mekaaninen / painovoima', 'Säteily', 'Muu'];
 const METHODS = ['Lukitus + jännitteettömyyden toteaminen', 'Turvakytkin', 'Venttiilin lukitus kiinni', 'Sokeointi / laipan irrotus', 'Paineen poisto ja toteaminen', 'Tyhjennys ja huuhtelu', 'Mekaaninen tuenta / salpaus', 'Muu'];
 
@@ -708,12 +708,14 @@ async function viewPermit(id, _, soft) {
   const fv = p.checklist?.v === 2 ? p.checklist.f || {} : null;
   (soft ? keepScroll : main)(`${backBtn('#/permits')}<div class="print-head printonly">${LOGO}<span>Työlupa ${esc(p.number || '')}</span></div>
     <div class="topbar"><h1>${permitIcons(p)} ${esc(p.number || p.template_name || '')} ${esc(p.title)}</h1>${permitStatusTag(p)}</div>
-    ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä työtä ole kuitattu valmiiksi.</b> Kuittaa työ valmiiksi tai jatka voimassaoloa.${p.workers.some((w) => w.phone) ? ` Soita työntekijälle: ${p.workers.filter((w) => w.phone).map((w) => `${esc(w.name)} ${callLink(w.name, w.phone)}`).join(', ')}` : ''}</div>` : ''}
-    ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkupyynnön.</b> Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.</div>` : ''}
+    ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä lupaa ole suljettu.</b> ${p.can_close ? "Sulje lupa tai jatka voimassaoloa." : "Ilmoita työ valmiiksi tai pyydä jatkoa."}${p.workers.some((w) => w.phone) ? ` Soita työntekijälle: ${p.workers.filter((w) => w.phone).map((w) => `${esc(w.name)} ${callLink(w.name, w.phone)}`).join(', ')}` : ''}</div>` : ''}
+    ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkupyynnön.</b> Lopeta työt turvallisesti ja ilmoita työ valmiiksi.</div>` : ''}
+    ${p.status === 'approved' && p.done_reported_at && p.can_close ? `<div class="alert info"><b>${esc(p.done_reported_by_name || '')} ilmoitti työn valmiiksi ${fmt(p.done_reported_at)}.</b> Tarkista työkohde ja sulje lupa.</div>` : ''}
     ${p.blockers.length ? `<div class="alert ${p.status === 'waiting_net' ? 'warn' : 'info'}"><b>${p.status === 'waiting_net' ? 'Työlupa odottaa NET-tilaa.' : 'Ennen myöntämistä:'}</b><ul>${p.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
     <div class="actions" style="margin-bottom:1rem">
       ${isManager() && ['draft', 'waiting_net'].includes(p.status) ? `<button class="btn ok big" id="approve" ${p.blockers.length ? 'disabled' : ''}>✔ Myönnä työlupa</button>` : ''}
-      ${p.status === 'approved' ? '<button class="btn primary big" id="complete">✔ Kuittaa työ valmiiksi</button>' : ''}
+      ${p.status === 'approved' && p.can_close ? '<button class="btn primary big" id="complete">✔ Sulje lupa: työ valmis</button>' : ''}
+      ${p.status === 'approved' && !p.can_close ? `<button class="btn primary big" id="reportDone">${p.done_reported_at ? '✔ Ilmoitettu valmiiksi, ilmoita uudelleen' : '✔ Ilmoita työ valmiiksi'}</button>` : ''}
       ${isManager() && p.status === 'approved' ? '<button class="btn" id="extend">Jatka voimassaoloa</button>' : ''}
       ${editable ? `<a class="btn" href="#/permits/${id}/edit">Muokkaa</a>` : ''}
       ${isManager() && p.status !== 'template' ? '<button class="btn" id="tpl">Tallenna pohjaksi</button>' : ''}
@@ -733,6 +735,7 @@ async function viewPermit(id, _, soft) {
         <dt>Voimassa</dt><dd>${fmt(p.valid_from)} – ${fmt(p.valid_to)}</dd>
         <dt>Laatija</dt><dd>${esc(p.created_by_name || '–')} ${callLink(p.created_by_name, p.created_by_phone)}</dd>
         <dt>Myöntäjä</dt><dd>${p.approved_by_name ? `${esc(p.approved_by_name)}, ${fmt(p.approved_at)} ${callLink(p.approved_by_name, p.approved_by_phone)}` : '–'}</dd>
+        ${p.done_reported_at && p.status === 'approved' ? `<dt>Ilmoitettu valmiiksi</dt><dd>${esc(p.done_reported_by_name || '')}, ${fmt(p.done_reported_at)}</dd>` : ''}
         <dt>Kuitattu valmiiksi</dt><dd>${p.completed_by_name ? `${esc(p.completed_by_name)}, ${fmt(p.completed_at)}` : '–'}</dd>
       </dl>${p.description ? `<h3>Kuvaus</h3><p style="white-space:pre-wrap">${esc(p.description)}</p>` : ''}</div>
       <div>
@@ -748,6 +751,7 @@ async function viewPermit(id, _, soft) {
     ${permitPrintSigns(p)}`);
   const reload = () => viewPermit(id, {}, true);
   $('#approve')?.addEventListener('click', async () => { if (await act(() => api(`api/permits/${id}/approve`, { method: 'POST' }), 'Työlupa myönnetty')) reload(); });
+  $('#reportDone')?.addEventListener('click', async () => { if (await confirm('Ilmoitetaanko työ valmiiksi? Luvan laatija, myöntäjä ja vuoromestari saavat ilmoituksen ja sulkevat luvan.') && await act(() => api(`api/permits/${id}/report-done`, { method: 'POST' }), 'Työ ilmoitettu valmiiksi')) reload(); });
   $('#complete')?.addEventListener('click', async () => { if (confirm('Kuitataanko työ valmiiksi? Työalue on siivottu ja työ on päättynyt.') && await act(() => api(`api/permits/${id}/complete`, { method: 'POST' }), 'Työ kuitattu valmiiksi')) reload(); });
   $('#cancel')?.addEventListener('click', async () => { if (confirm('Perutaanko työlupa?') && await act(() => api(`api/permits/${id}/cancel`, { method: 'POST' }), 'Työlupa peruttu')) reload(); });
   $('#delTpl')?.addEventListener('click', async () => { if (confirm('Poistetaanko pohja?') && await act(() => api(`api/permits/${id}`, { method: 'DELETE' }), 'Pohja poistettu')) location.hash = '#/templates'; });
@@ -2131,9 +2135,12 @@ function renderSos() {
         <label class="check"><input type="radio" name="sosWhere" value="" ${sos.elsewhere ? 'checked' : ''} ${sent ? 'disabled' : ''}> Olen muualla</label>
       </div>
       ${sos.elsewhere ? `<div class="grid cols-3 sos-loc">
-        <div class="field"><label>Taso</label><input data-sos-f="loc_level" ${sent ? 'disabled' : ''}></div>
-        <div class="field"><label>Pilari</label><input data-sos-f="loc_pillar" placeholder="esim. L/24" ${sent ? 'disabled' : ''}></div>
-        <div class="field"><label>Lähin ovi</label><input data-sos-f="loc_door" ${sent ? 'disabled' : ''}></div></div>` : ''}
+        <div class="field"><label>Taso</label>${cust.levels?.length
+    ? `<select data-sos-f="loc_level" ${sent ? 'disabled' : ''}><option value="">– valitse taso –</option>${cust.levels.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('')}</select>`
+    : `<input data-sos-f="loc_level" ${sent ? 'disabled' : ''}>`}</div>
+        <div class="field"><label>Pilari</label><input data-sos-f="loc_pillar" list="sosPillars" placeholder="esim. L/24" autocomplete="off" ${sent ? 'disabled' : ''}>
+          <datalist id="sosPillars">${(cust.pillars || []).map((p) => `<option value="${esc(p)}">`).join('')}</datalist></div>
+        <div class="field"><label>Lähin ovi</label><input data-sos-f="loc_door" ${sent ? 'disabled' : ''}><div class="hint" id="sosDoorHint"></div></div></div>` : ''}
       <div class="kind-btns sos-kinds" role="group" aria-label="Mitä tapahtui (valinnainen)">${Object.entries(c.kinds || SOS_DEFAULT.kinds).map(([k, l]) => `<button type="button" class="btn ${sos.kind === k ? 'on' : ''}" data-sos-kind="${k}" ${sent ? 'disabled' : ''}>${esc(l)}</button>`).join('')}</div>
       <div class="field"><input data-sos-f="note" placeholder="Lisätieto (valinnainen)" maxlength="500" ${sent ? 'disabled' : ''}></div>
       ${sent ? sosStatus(a) : sos.sending ? '<div class="alert info"><b>Lähetetään hälytystä…</b></div>' : `
@@ -2149,6 +2156,16 @@ function renderSos() {
   $('[data-sos-close]', el).onclick = closeSos;
   $('#sosCust', el)?.addEventListener('change', (e) => { sos.customerId = Number(e.target.value); renderSos(); });
   $$('input[name=sosWhere]', el).forEach((r) => (r.onchange = () => { sos.elsewhere = !r.value; if (r.value) sos.permitId = Number(r.value); renderSos(); }));
+  // Lähin ovi haetaan tehdaskartasta tason ja pilarin perusteella (kun kartta on käytössä); kenttää voi korjata käsin
+  const findDoor = async () => {
+    const lv = $('[data-sos-f=loc_level]', el)?.value, pl = $('[data-sos-f=loc_pillar]', el)?.value.trim(), door = $('[data-sos-f=loc_door]', el);
+    if (!ME || !lv || !pl || !door || (door.value && !door.dataset.auto)) return;
+    const r = await api(`api/alarm/nearest?customer_id=${encodeURIComponent(cust.id || '')}&level=${encodeURIComponent(lv)}&pillar=${encodeURIComponent(pl)}`).catch(() => null);
+    if (r?.door && sos) { door.value = r.door; door.dataset.auto = '1'; $('#sosDoorHint', el).textContent = `Kartalta${r.meters ? `, noin ${Math.round(r.meters)} m` : ''}`; }
+  };
+  $('[data-sos-f=loc_level]', el)?.addEventListener('change', findDoor);
+  $('[data-sos-f=loc_pillar]', el)?.addEventListener('change', findDoor);
+  $('[data-sos-f=loc_door]', el)?.addEventListener('input', (e) => { delete e.target.dataset.auto; $('#sosDoorHint', el).textContent = ''; });
   $$('[data-sos-kind]', el).forEach((b) => (b.onclick = () => { sos.kind = sos.kind === b.dataset.sosKind ? null : b.dataset.sosKind; renderSos(); }));
   $('#sosCancel', el)?.addEventListener('click', sosCancel);
   const slide = $('#sosSlide', el);
