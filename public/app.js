@@ -347,6 +347,10 @@ function navItems() {
 }
 function renderShell() {
   trail = [];
+  document.body.classList.toggle('in-win', !!WIN);
+  document.body.classList.toggle('desktop', DESKTOP());
+  if (WIN) { $('#app').innerHTML = '<main class="main" id="main"></main>'; return; }
+  if (DESKTOP()) { renderDesktop(); return; }
   $('#app').innerHTML = `
   <div class="mobile-bar noprint"><button class="btn small" id="menuBtn">☰</button><span class="title">${LOGO}</span><a href="#/notifications" class="btn small">🔔 <span id="unreadM"></span></a></div>
   <div class="layout">
@@ -354,11 +358,12 @@ function renderShell() {
       <div class="brand"><div>${LOGO}<small>${esc(ME.org.name)}</small></div></div>
       <nav class="nav">${navItems().map(([h, i, l, k]) => (h === 'sep' ? '<div class="sep"></div>'
         : `<a href="${h}" data-nav="${h}"><span class="ico">${i}</span>${l}${k === 'notif' ? '<span class="badge-dot" id="unread"></span>' : ''}</a>`)).join('')}</nav>
-      <div class="foot">${esc(ME.user.name)}<br>${esc(ROLES[ME.user.role])}<br><br>${themeSwitch()}<br><br>${ME.dev ? '<span class="tag warn">Kehitystila</span>' : '<a href="#" id="logout">Kirjaudu ulos</a>'}</div>
+      <div class="foot">${esc(ME.user.name)}<br>${esc(ROLES[ME.user.role])}<br><br>${themeSwitch()}<br><button class="btn small mode-btn" data-mode="desktop" title="Ikkunat ja tehtäväpalkki isolle näytölle">🖥 Työpöytätila</button><br><br>${ME.dev ? '<span class="tag warn">Kehitystila</span>' : '<a href="#" id="logout">Kirjaudu ulos</a>'}</div>
     </aside>
     <main class="main" id="main"></main>
   </div>`;
   bindTheme();
+  bindModeButtons();
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
   renderDevSwitch();
   if ($('#logout')) $('#logout').onclick = async (e) => { e.preventDefault(); await api('api/auth/logout', { method: 'POST' }).catch(() => {}); ME = null; location.hash = '#/'; renderAuth(); };
@@ -366,6 +371,7 @@ function renderShell() {
 }
 function setUnread(n) {
   ME.unread = n;
+  if (WIN) winPost({ unread: n });
   for (const id of ['unread', 'unreadM']) { const el = $('#' + id); if (el) { el.textContent = n || ''; el.style.display = n ? '' : 'none'; } }
 }
 const main = (html) => { $('#main').innerHTML = html; window.scrollTo?.(0, 0); };
@@ -397,6 +403,7 @@ const ROUTES = [
   [/^\/settings$/, viewSettings],
   [/^\/locks$/, viewLocks],
   [/^\/notifications$/, viewNotifications],
+  [/^\/file\/(\d+)$/, viewFile],
 ];
 function parseHash() {
   const h = location.hash.replace(/^#/, '') || '/';
@@ -410,6 +417,8 @@ function backBtn(fallback) {
 }
 async function route(soft = false) {
   if (!ME) return;
+  if (DESKTOP()) return deskRoute();
+  pasteHandler = null;
   const { path, query } = parseHash();
   const here = '#' + path + (location.hash.includes('?') ? '?' + location.hash.split('?')[1] : '');
   if (trail[trail.length - 2] === here) trail.pop();
@@ -421,10 +430,12 @@ async function route(soft = false) {
     if (m) {
       currentRoute = { live: live || [], id: m[1] ? Number(m[1]) : null, run: () => fn(m[1] ? Number(m[1]) : null, query, true) };
       try { await fn(m[1] ? Number(m[1]) : null, query, soft); } catch (e) { showErr(e); if (!soft) main(`<div class="alert danger">${esc(e.message)}</div>`); }
+      winTitle();
       return;
     }
   }
   main('<h1>Sivua ei löytynyt</h1>');
+  winTitle();
 }
 window.addEventListener('hashchange', () => route());
 
@@ -437,21 +448,28 @@ function connectEvents() {
   // haetaan näkymä uudelleen, jotta katkon aikana tulleet muutokset eivät jää näkymättä.
   let opened = false;
   es.onopen = () => {
-    if (opened && currentRoute && !$('#main [data-dirty]')) { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => currentRoute.run(), 250); }
+    if (opened) liveEvent({ type: 'reconnect' });
     opened = true;
   };
-  es.onmessage = (ev) => {
-    const e = JSON.parse(ev.data);
-    if (e.type === 'notification') {
-      toast(e.title + (e.body ? ` – ${e.body}` : ''), e.level || 'info');
-      setUnread((ME.unread || 0) + 1);
-      return;
-    }
-    if (!currentRoute || !currentRoute.live.includes(e.type)) return;
-    if ($('#main [data-dirty]')) return; // ei päivitetä kesken lomakkeen täytön
-    clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => currentRoute.run(), 250);
-  };
+  es.onmessage = (ev) => liveEvent(JSON.parse(ev.data));
+}
+// Työpöytätilassa vain pääsivulla on tapahtumavirta; se välittää tapahtumat ikkunoille (deskForward).
+function liveEvent(e) {
+  if (DESKTOP()) deskForward(e);
+  if (e.type === 'reconnect') {
+    if (currentRoute && !$('#main [data-dirty]')) { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => currentRoute.run(), 250); }
+    return;
+  }
+  if (e.type === 'notification') {
+    if (IN_FRAME) return; // työpöytä näyttää ilmoituksen kerran, ei jokainen ikkuna
+    toast(e.title + (e.body ? ` – ${e.body}` : ''), e.level || 'info');
+    setUnread((ME.unread || 0) + 1);
+    return;
+  }
+  if (!currentRoute || !currentRoute.live.includes(e.type)) return;
+  if ($('#main [data-dirty]')) return; // ei päivitetä kesken lomakkeen täytön
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => currentRoute.run(), 250);
 }
 // Merkitse lomake muokatuksi, jotta reaaliaikainen päivitys ei pyyhi syötettä
 document.addEventListener('input', (e) => { const f = e.target.closest('form'); if (f && !f.hasAttribute('data-nodirty')) f.setAttribute('data-dirty', ''); });
@@ -751,7 +769,7 @@ function netTable(list) {
     ${list.map((n) => `<tr class="click" data-href="#/nets/${n.id}"><td class="nowrap">${esc(n.number || '')}</td><td>${esc(n.title)}</td><td class="nowrap mono">${esc(n.eq_position || '–')}</td><td>${esc(n.plant_name || '–')}</td>
       <td>${tag(...NET_STATUS[n.status])}${n.planned_start ? `<div class="small muted nowrap">🗓 ${esc(fmtPlan(n.planned_start, n.planned_end))}</div>` : ''}</td><td>${n.points_verified}/${n.points_total}</td><td>${n.open_permits}</td></tr>`).join('')}</tbody></table></div>`;
 }
-document.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-href]'); if (tr && !e.target.closest('a,button,input,select')) location.hash = tr.dataset.href; });
+document.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-href]'); if (tr && !e.target.closest('a,button,input,select')) { if ((e.ctrlKey || e.metaKey || e.shiftKey) && winOpen(tr.dataset.href)) return; location.hash = tr.dataset.href; } });
 
 async function viewNets(_, query, soft) {
   const status = query.status ?? 'open';
@@ -1071,10 +1089,11 @@ async function viewNet(id, _, soft) {
           ${n.description ? `<p style="white-space:pre-wrap">${esc(n.description)}</p>` : ''}</div>
         <div class="panel"><h3>Liitetyt työluvat</h3>${n.permits.length ? n.permits.map((p) => `<div><a href="#/permits/${p.id}">${PERMIT_ICON[p.type]} ${esc(p.number)} ${esc(p.title)}</a> ${tag(...PERMIT_STATUS[p.status])}</div>`).join('') : '<p class="muted">Ei liitettyjä työlupia.</p>'}</div>
         <div class="panel"><h3>PI-kaaviot ja liitteet</h3>
-          <div class="gallery">${n.files.map((f) => fileTile(f, canField ? `<button class="btn small ghost" data-unfile="${f.id}">Irrota</button>` : '')).join('') || '<p class="muted">Ei liitteitä.</p>'}</div>
+          <div class="gallery">${n.files.map((f) => fileTile(f, canField ? `<button class="btn small ghost" data-unfile="${f.id}">Irrota</button>` : '', id)).join('') || '<p class="muted">Ei liitteitä.</p>'}</div>
           ${canField && n.status !== 'released' ? `<div style="margin-top:.8rem">
             ${plantFiles.length ? `<div class="field"><label>Liitä laitoksen tiedosto</label><select id="attachSel"><option value="">– valitse –</option>${plantFiles.filter((f) => !n.files.some((x) => x.id === f.id)).map((f) => `<option value="${f.id}">${esc(f.folder)} / ${esc(f.original_name)}</option>`).join('')}</select></div>` : ''}
-            <label class="btn small">⬆ Lataa uusi PI-kaavio<input type="file" id="upPi" accept="image/*,application/pdf,.dwg,.dxf" hidden multiple></label></div>` : ''}
+            <label class="btn small">⬆ Lataa uusi PI-kaavio<input type="file" id="upPi" accept="image/*,application/pdf,.dwg,.dxf" hidden multiple></label>
+            <p class="hint">${PASTE_HINT} Avaa kaavio ja rajaa siitä tarvittava kohta ✂-työkalulla.</p></div>` : ''}
         </div>
       </div>
     </div>`);
@@ -1120,11 +1139,15 @@ async function viewNet(id, _, soft) {
   $('#tpl')?.addEventListener('click', async () => { const name = prompt('Pohjan nimi', n.title); if (name) await act(() => api(`api/nets/${id}/save-template`, { method: 'POST', body: { name } }), 'Pohja tallennettu'); });
   $('#del')?.addEventListener('click', async () => { if (confirm('Poistetaanko?') && await act(() => api(`api/nets/${id}`, { method: 'DELETE' }), 'Poistettu')) location.hash = n.status === 'template' ? '#/templates' : '#/nets'; });
   $('#attachSel')?.addEventListener('change', async (e) => { if (e.target.value && await act(() => api(`api/nets/${id}/files`, { method: 'POST', body: { file_id: e.target.value } }), 'Liitetty')) reload(); });
-  $('#upPi')?.addEventListener('change', async (e) => {
-    const fd = new FormData(); [...e.target.files].forEach((f) => fd.append('files', f));
+  const uploadPi = async (files) => {
+    const fd = new FormData(); files.forEach((f) => fd.append('files', f));
     fd.append('folder', 'PI-kaaviot'); if (n.plant_id) fd.append('plant_id', n.plant_id);
     const up = await act(() => api('api/files', { method: 'POST', form: fd }));
     if (up) { for (const f of up) await api(`api/nets/${id}/files`, { method: 'POST', body: { file_id: f.id } }); toast('PI-kaavio liitetty', 'success'); reload(); }
+  };
+  if ($('#upPi')) pasteHandler = uploadPi;
+  $('#upPi')?.addEventListener('change', async (e) => {
+    await uploadPi([...e.target.files]);
   });
 }
 // ======================= NET-lomake paperilomakkeen näköisenä (näyttö + tulostus vaakatasossa) =======================
@@ -1469,9 +1492,9 @@ async function viewFieldNet(id, _, soft) {
   });
 }
 
-function fileTile(f, extra = '') {
+function fileTile(f, extra = '', netId) {
   const img = f.mime?.startsWith('image/');
-  return `<a href="api/files/${f.id}/raw" target="_blank" rel="noopener">${img ? `<img src="api/files/${f.id}/raw" loading="lazy" alt="">` : `<div class="doc">${f.mime === 'application/pdf' ? '📄' : '📐'}</div>`}
+  return `<a href="#/file/${f.id}${netId ? `?net=${netId}` : ''}" data-win title="Avaa katseluun">${img ? `<img src="api/files/${f.id}/raw" loading="lazy" alt="">` : `<div class="doc">${f.mime === 'application/pdf' ? '📄' : '📐'}</div>`}
     <div class="fname" title="${esc(f.original_name)}">${esc(f.original_name)}</div>${extra ? `<div style="padding:0 .3rem .3rem">${extra}</div>` : ''}</a>`;
 }
 
@@ -1668,7 +1691,7 @@ async function viewEquipment(id) {
         <div class="field"><label>Huomiot</label><textarea name="notes" ${isManager() ? '' : 'disabled'}>${esc(e.notes)}</textarea></div>
         ${isManager() ? '<div class="actions"><button class="btn primary">Tallenna</button>' + (isAdmin() ? '<button type="button" class="btn danger" id="delEq">Poista laite</button>' : '') + '</div>' : ''}</form>
       <div class="panel"><h3>Kuvat ja dokumentit</h3><div class="gallery">${e.files.map((f) => fileTile(f, isManager() ? `<button class="btn small ghost" data-delfile="${f.id}">Poista</button>` : '')).join('') || '<p class="muted">Ei kuvia.</p>'}</div>
-        ${isCustomer() ? `<label class="btn primary" style="margin-top:1rem">📷 Lisää kuvia<input type="file" id="equp" accept="image/*,application/pdf" multiple hidden></label>` : ''}</div>
+        ${isCustomer() ? `<label class="btn primary" style="margin-top:1rem">📷 Lisää kuvia<input type="file" id="equp" accept="image/*,application/pdf" multiple hidden></label><p class="hint">${PASTE_HINT}</p>` : ''}</div>
     </div>
     <div class="panel"><h3>Alalaitteet (${kids.length})</h3>
       ${kids.length ? `<ul class="eqtree">${kids.map((k) => `<li class="eqnode" style="--d:0"><span class="eqtog leaf"></span><a class="eqmain" href="#/equipment/${k.id}"><span class="mono">${esc(k.position)}</span> <b>${esc(k.name)}</b>${k.type ? ` <span class="muted small">· ${esc(k.type)}</span>` : ''}</a></li>`).join('')}</ul>` : '<p class="muted">Ei alalaitteita.</p>'}
@@ -1684,10 +1707,12 @@ async function viewEquipment(id) {
   });
   $('#ef').onsubmit = async (ev) => { ev.preventDefault(); if (await act(() => api(`api/equipment/${id}`, { method: 'PUT', body: formData(ev.target) }), 'Tallennettu')) viewEquipment(id); };
   $('#delEq')?.addEventListener('click', async () => { if (confirm('Poistetaanko laite ja sen kuvat?') && await act(() => api(`api/equipment/${id}`, { method: 'DELETE' }), 'Poistettu')) location.hash = `#/plants/${e.plant_id}`; });
-  $('#equp')?.addEventListener('change', async (ev) => {
-    const fd = new FormData(); [...ev.target.files].forEach((f) => fd.append('files', f)); fd.append('equipment_id', id); fd.append('folder', 'Laitekuvat');
+  const uploadEq = async (files) => {
+    const fd = new FormData(); files.forEach((f) => fd.append('files', f)); fd.append('equipment_id', id); fd.append('folder', 'Laitekuvat');
     if (await act(() => api('api/files', { method: 'POST', form: fd }), 'Kuvat ladattu')) viewEquipment(id);
-  });
+  };
+  if ($('#equp')) pasteHandler = uploadEq;
+  $('#equp')?.addEventListener('change', (ev) => uploadEq([...ev.target.files]));
   bindFileDeletes(() => viewEquipment(id));
 }
 async function viewFiles() {
@@ -1697,10 +1722,14 @@ async function viewFiles() {
   main(`<h1>Tiedostot ja PI-kaaviot</h1>
     <form class="panel actions" id="upf"><select name="plant_id" style="width:auto"><option value="">Yleiset (ei laitosta)</option>${plants.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
       <input name="folder" list="folders" value="PI-kaaviot" style="max-width:200px"><datalist id="folders"><option>PI-kaaviot</option><option>Sähkökaaviot</option><option>Ohjeet</option></datalist>
-      <input type="file" name="files" multiple accept="image/*,application/pdf,.dwg,.dxf" style="max-width:300px"><button class="btn primary">⬆ Lataa</button></form>
+      <input type="file" name="files" multiple accept="image/*,application/pdf,.dwg,.dxf" style="max-width:300px"><button class="btn primary">⬆ Lataa</button><span class="hint" style="flex-basis:100%">${PASTE_HINT} Kuvakaappaus tallentuu valittuun laitokseen ja kansioon.</span></form>
     ${[...plants.map((p) => [p.id, p.name]), [0, 'Yleiset']].filter(([pid]) => byPlant[pid]).map(([pid, name]) => `<div class="panel"><h2 style="margin-top:0">🏭 ${esc(name)}</h2>${filesByFolder(byPlant[pid])}</div>`).join('') || '<p class="muted">Ei tiedostoja.</p>'}
     <p class="muted small">Laitekohtaiset kuvat löytyvät kunkin laitepositiota sivulta.</p>`);
   $('#upf').onsubmit = async (e) => { e.preventDefault(); if (await act(() => api('api/files', { method: 'POST', form: new FormData(e.target) }), 'Ladattu')) viewFiles(); };
+  pasteHandler = async (files) => {
+    const fd = new FormData($('#upf')); fd.delete('files'); files.forEach((f) => fd.append('files', f));
+    if (await act(() => api('api/files', { method: 'POST', form: fd }), 'Kuvakaappaus tallennettu')) viewFiles();
+  };
   bindFileDeletes(viewFiles);
 }
 
@@ -1819,6 +1848,8 @@ async function viewSettings() {
       <div class="panel"><h3>Ulkoasu ja ilmoitukset</h3>
         <p>${themeSwitch().replace('id="themeToggle"', 'id="themeToggle2"')}</p>
         <p class="muted small">Tumma tila on oletus, jotta näyttö ei hohda pimeässä valvomossa.</p>
+        <p><b>Näkymä tällä laitteella</b><br>${posRadios('uiMode', [['desktop', '🖥 Työpöytä (ikkunat)'], ['tablet', '📱 Tabletti']], uiMode())}</p>
+        <p class="muted small">Työpöytätilassa näkymät avautuvat ikkunoihin, joita voi pitää rinnakkain, ja alareunassa on tehtäväpalkki. Valinta tallentuu tähän selaimeen.</p>
         <button class="btn" id="push">🔔 Ota push-ilmoitukset käyttöön</button> <button class="btn ghost small" id="pushTest">Lähetä testi</button>
         <p class="hint">iPhonessa ja iPadissa lisää sovellus ensin kotivalikkoon (Jaa → Lisää Koti-valikkoon), jolloin push-ilmoitukset toimivat.</p>
         <h3>Vaihda salasana</h3><form id="pwf" data-nodirty><div class="field"><input type="password" name="current" placeholder="Nykyinen salasana" required></div>
@@ -1850,6 +1881,7 @@ async function viewSettings() {
       <div class="panel"><h3>📺 Valvomonäyttö</h3><p class="muted small">Avaa osoite TV:ssä tai valvomon näytöllä. Näyttö päivittyy reaaliajassa eikä vaadi kirjautumista. Pidä osoite vain omassa käytössä.</p>
         <input readonly value="${esc(boardUrl)}" id="boardUrl" onclick="this.select()"><div class="actions" style="margin-top:.6rem"><a class="btn" target="_blank" href="${esc(boardUrl)}">Avaa</a><button class="btn ghost" id="newToken">Luo uusi osoite</button></div></div>` : ''}
     </div>`);
+  $$('[name=uiMode]').forEach((r) => (r.onchange = () => setUiMode(r.value)));
   const t2 = $('#themeToggle2'); t2.onchange = () => { setTheme(t2.checked ? 'dark' : 'light'); const t = $('#themeToggle'); if (t) t.checked = t2.checked; };
   $('#push').onclick = enablePush;
   $('#pushTest').onclick = () => act(() => api('api/push/test', { method: 'POST' }));
@@ -2013,6 +2045,370 @@ async function viewNotifications() {
   $('#readAll').onclick = async () => { await act(() => api('api/notifications/read', { method: 'POST' })); setUnread(0); viewNotifications(); };
 }
 
+// ======================= Työpöytä- ja tablettitila =======================
+// Tablettitila on entinen näkymä (sivupalkki, yksi näkymä kerrallaan). Työpöytätilassa näkymät avautuvat
+// ikkunoihin, joissa kussakin pyörii sama sovellus (?win=N), ja alareunassa on tehtäväpalkki.
+const QS = new URLSearchParams(location.search);
+const WIN = QS.get('win') || (QS.has('pop') ? 'pop' : null); // tämä sivu on työpöydän ikkuna tai irrotettu ikkuna
+const IN_FRAME = !!WIN && WIN !== 'pop' && window.parent !== window;
+const uiMode = () => localStorage.getItem('uiMode') || (matchMedia('(min-width: 1200px) and (pointer: fine)').matches ? 'desktop' : 'tablet');
+const DESKTOP = () => !WIN && uiMode() === 'desktop';
+function setUiMode(m) {
+  localStorage.setItem('uiMode', m);
+  const t = IN_FRAME ? window.top : window;
+  t.history.replaceState(null, '', t.location.pathname + (m === 'desktop' && !IN_FRAME ? t.location.hash : ''));
+  t.location.reload();
+}
+function bindModeButtons(root = document) { $$('[data-mode]', root).forEach((b) => (b.onclick = () => setUiMode(b.dataset.mode))); }
+const winPost = (msg) => { if (IN_FRAME) window.parent.postMessage({ lockoutWin: WIN, ...msg }, location.origin); };
+function winTitle() {
+  if (!WIN) return;
+  const t = ($('#main h1')?.textContent || 'LOCKOUT').trim();
+  document.title = `${t} – LOCKOUT`;
+  winPost({ title: t, hash: location.hash });
+}
+if (IN_FRAME) {
+  document.addEventListener('pointerdown', () => winPost({ focus: true }), true);
+  window.addEventListener('message', (e) => { if (e.origin === location.origin && e.source === window.parent && e.data?.lockoutEvent && ME) liveEvent(e.data.lockoutEvent); });
+}
+// Teema vaihtuu kaikissa ikkunoissa kerralla
+window.addEventListener('storage', (e) => {
+  if (e.key !== 'theme' || !e.newValue) return;
+  document.documentElement.dataset.theme = e.newValue;
+  const t = $('#themeToggle'); if (t) t.checked = e.newValue === 'dark';
+});
+// Ctrl/Shift-klikkaus tai data-win-linkki avaa työpöydällä uuden ikkunan
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[href^="#/"]');
+  if (!a || e.defaultPrevented || e.target.closest('button')) return;
+  if ((e.ctrlKey || e.metaKey || e.shiftKey || a.hasAttribute('data-win')) && winOpen(a.getAttribute('href'))) e.preventDefault();
+});
+function winOpen(hash) {
+  if (DESKTOP()) deskOpen(hash);
+  else if (IN_FRAME) winPost({ open: hash });
+  else return false;
+  return true;
+}
+
+// Kuvakaappauksen liittäminen leikepöydältä (Ctrl+V) näkymissä, joissa on kuvien lataus
+let pasteHandler = null;
+const PASTE_HINT = 'Kuvakaappauksen voi liittää suoraan: Ctrl+V (Macissa ⌘+V).';
+document.addEventListener('paste', (e) => {
+  if (!pasteHandler) return;
+  const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
+  if (!files.length) return;
+  e.preventDefault();
+  const stamp = new Date().toLocaleString('fi-FI', { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/[^\d ]+/g, '.');
+  pasteHandler(files.map((f, i) => new File([f], `Kuvakaappaus ${stamp}${i ? `-${i + 1}` : ''}.${f.type.split('/')[1] || 'png'}`, { type: f.type })));
+});
+
+const LOGO_MARK = '<svg class="mark" viewBox="74 12 96 140" aria-hidden="true"><g fill="none"><rect x="86" y="67" width="72" height="72" rx="24" stroke="var(--brand)" stroke-width="22"/><path d="M104.5 64V40a17.5 17.5 0 0 1 35 0V64" stroke="var(--brand)" stroke-width="15"/><path d="M122 91V115" stroke="var(--brand)" stroke-width="14"/></g></svg>';
+let desk = { wins: [], z: 1, seq: 1, focus: null };
+let deskClock = null;
+const deskKey = () => `desk:${ME.user.id}`;
+const deskEl = () => $('#desk');
+function deskLoad() {
+  try { desk = { wins: [], z: 1, seq: 1, focus: null, ...JSON.parse(localStorage.getItem(deskKey()) || '{}') }; } catch { desk = { wins: [], z: 1, seq: 1, focus: null }; }
+}
+const deskSave = () => localStorage.setItem(deskKey(), JSON.stringify(desk));
+function winIcon(hash) {
+  if (hash.startsWith('#/file/')) return '🗺';
+  const path = hash.split('?')[0];
+  const hit = navItems().filter(([h]) => h !== 'sep' && (h === path || (h !== '#/' && path.startsWith(h + '/'))));
+  return hit.sort((a, b) => b[0].length - a[0].length)[0]?.[1] || (path === '#/' ? '🏠' : '🗔');
+}
+// Otsikon eteen näkymän kuvake, ellei otsikossa ole jo omaa (esim. NET-listan 🔒)
+const winLabel = (w) => (/^\p{Extended_Pictographic}/u.test(w.title) ? w.title : `${winIcon(w.hash)} ${w.title}`);
+function renderDesktop() {
+  deskLoad();
+  $('#app').innerHTML = `
+  <div class="desk" id="desk"><div class="desk-bg" aria-hidden="true">${LOGO}<div>Turvallinen työ lähtee nollasta</div></div><div class="snap-hint" id="snapHint" hidden></div></div>
+  <div class="start-menu" id="startMenu" hidden>
+    <div class="sm-head">${LOGO}<small>${esc(ME.org.name)}</small></div>
+    <nav class="nav">${navItems().map(([h, i, l]) => (h === 'sep' ? '<div class="sep"></div>' : `<a href="${h}"><span class="ico">${i}</span>${esc(l)}</a>`)).join('')}</nav>
+    <p class="hint">Ctrl-klikkaus avaa linkin uuteen ikkunaan.</p>
+    <div class="sm-foot"><div><b>${esc(ME.user.name)}</b><br><span class="muted small">${esc(ROLES[ME.user.role])}</span></div>${themeSwitch()}
+      <div class="actions"><button class="btn small" data-mode="tablet" title="Yksi näkymä kerrallaan, sivupalkki">📱 Tablettitila</button>${ME.dev ? '<span class="tag warn">Kehitystila</span>' : '<button class="btn small ghost" id="logout">Kirjaudu ulos</button>'}</div></div>
+  </div>
+  <div class="taskbar noprint" id="taskbar">
+    <button class="tb-start" id="startBtn" title="Valikko" aria-expanded="false">${LOGO_MARK}<span>Valikko</span></button>
+    <div class="tb-wins" id="tbWins"></div>
+    <button class="tb-btn" id="tileBtn" title="Järjestä avoimet ikkunat rinnakkain">▦ Rinnakkain</button>
+    <button class="tb-btn" id="tbNotif" title="Ilmoitukset">🔔<span class="badge-dot" id="unread"></span></button>
+    <span class="tb-clock" id="tbClock"></span>
+  </div>`;
+  bindTheme();
+  bindModeButtons();
+  const sm = $('#startMenu');
+  const menu = (open) => { sm.hidden = !open; $('#startBtn').setAttribute('aria-expanded', String(open)); };
+  $('#startBtn').onclick = () => menu(sm.hidden);
+  deskEl().addEventListener('pointerdown', () => menu(false));
+  document.onkeydown = (e) => { if (e.key === 'Escape') menu(false); };
+  $('#tileBtn').onclick = deskTile;
+  $('#tbNotif').onclick = () => deskOpen('#/notifications');
+  $('#tbWins').onclick = (e) => {
+    const b = e.target.closest('[data-id]'); if (!b) return;
+    const w = desk.wins.find((x) => x.id === Number(b.dataset.id));
+    if (desk.focus === w.id && !w.min) w.min = true; else { w.min = false; deskFocus(w.id); }
+    deskSync();
+  };
+  if ($('#logout')) $('#logout').onclick = async () => { await api('api/auth/logout', { method: 'POST' }).catch(() => {}); ME = null; location.hash = ''; renderAuth(); };
+  const tick = () => { const c = $('#tbClock'); if (c) c.textContent = new Date().toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' }); };
+  tick(); clearInterval(deskClock); deskClock = setInterval(tick, 15000);
+  desk.wins.forEach(deskMount);
+  deskSync();
+  renderDevSwitch();
+  setUnread(ME.unread);
+}
+// Osoiterivin näkymä (esim. ilmoituksen linkki tai valikon kohta) avataan ikkunaan
+function deskRoute() {
+  const h = location.hash;
+  if ($('#startMenu')) $('#startMenu').hidden = true;
+  if (!h || h === '#') { if (!desk.wins.length) deskOpen('#/'); return; }
+  history.replaceState(null, '', location.pathname + location.search);
+  deskOpen(h);
+}
+function deskOpen(hash) {
+  const ex = desk.wins.find((w) => w.hash === hash);
+  if (ex) { ex.min = false; deskFocus(ex.id); deskSync(); return; }
+  const r = deskEl().getBoundingClientRect();
+  const k = desk.wins.length % 8;
+  const w = { id: desk.seq++, hash, title: 'Ladataan…', x: 24 + k * 30, y: 16 + k * 30, w: Math.min(1000, r.width - 60), h: Math.min(780, r.height - 40) };
+  desk.wins.push(w);
+  deskMount(w);
+  deskFocus(w.id);
+  deskSync();
+}
+function deskForward(e) { $$('.win iframe').forEach((f) => f.contentWindow?.postMessage({ lockoutEvent: e }, location.origin)); }
+function deskFocus(id) {
+  const w = desk.wins.find((x) => x.id === id);
+  if (!w) return;
+  if (desk.focus !== id || !w.z) w.z = ++desk.z;
+  desk.focus = id;
+}
+function deskClose(id) {
+  desk.wins = desk.wins.filter((w) => w.id !== id);
+  $(`.win[data-id="${id}"]`)?.remove();
+  if (desk.focus === id) desk.focus = desk.wins.filter((w) => !w.min).sort((a, b) => b.z - a.z)[0]?.id ?? null;
+  deskSync();
+}
+function deskSync() {
+  for (const w of desk.wins) {
+    const el = $(`.win[data-id="${w.id}"]`); if (!el) continue;
+    Object.assign(el.style, { left: w.x + 'px', top: w.y + 'px', width: w.w + 'px', height: w.h + 'px', zIndex: w.z || 1 });
+    el.classList.toggle('max', !!w.max);
+    el.classList.toggle('min', !!w.min);
+    el.classList.toggle('focus', desk.focus === w.id && !w.min);
+    $('.win-title', el).textContent = winLabel(w);
+    $('[data-a=max]', el).textContent = w.max ? '❐' : '□';
+    $('[data-a=max]', el).title = w.max ? 'Palauta' : 'Suurenna';
+  }
+  const tb = $('#tbWins');
+  if (tb) tb.innerHTML = desk.wins.map((w) => `<button class="tb-win${desk.focus === w.id && !w.min ? ' on' : ''}${w.min ? ' min' : ''}" data-id="${w.id}" title="${esc(w.title)}"><span>${esc(winLabel(w))}</span></button>`).join('');
+  deskSave();
+}
+function deskMount(w) {
+  const el = document.createElement('section');
+  el.className = 'win';
+  el.dataset.id = w.id;
+  el.innerHTML = `<header class="win-bar"><span class="win-title"></span><span class="win-acts">
+      <button data-a="back" title="Takaisin">←</button><button data-a="reload" title="Päivitä">↻</button>
+      <button data-a="pop" title="Irrota omaksi selainikkunaksi, esim. toiselle näytölle">⧉</button>
+      <button data-a="min" title="Pienennä tehtäväpalkkiin">–</button><button data-a="max">□</button><button data-a="close" class="x" title="Sulje">✕</button></span></header>
+    <iframe src="${esc(location.pathname)}?win=${w.id}${esc(w.hash)}" title="${esc(w.title)}"></iframe><div class="win-rs" title="Muuta kokoa"></div>`;
+  deskEl().appendChild(el);
+  const frame = $('iframe', el), bar = $('.win-bar', el);
+  const me = () => desk.wins.find((x) => x.id === w.id);
+  $('.win-acts', el).onclick = (e) => {
+    const a = e.target.closest('button')?.dataset.a; const ww = me(); if (!a || !ww) return;
+    if (a === 'close') return deskClose(ww.id);
+    if (a === 'back') frame.contentWindow.history.back();
+    if (a === 'reload') frame.contentWindow.location.reload();
+    if (a === 'min') { ww.min = true; if (desk.focus === ww.id) desk.focus = null; }
+    if (a === 'max') { ww.max = !ww.max; deskFocus(ww.id); }
+    if (a === 'pop') {
+      window.open(`${location.pathname}?pop=1${ww.hash}`, `lockout-${ww.id}`, `popup,width=${Math.round(ww.w)},height=${Math.round(ww.h)}`);
+      return deskClose(ww.id);
+    }
+    deskSync();
+  };
+  bar.ondblclick = (e) => { if (e.target.closest('button')) return; const ww = me(); ww.max = !ww.max; deskFocus(ww.id); deskSync(); };
+  // Siirto otsikkopalkista; reunaan vietäessä ikkuna asettuu puolikkaalle, yläreunaan koko näytölle
+  bar.onpointerdown = (e) => {
+    if (e.target.closest('button') || e.button !== 0) return;
+    const ww = me(); deskFocus(ww.id); deskSync();
+    const r = deskEl().getBoundingClientRect();
+    if (ww.max) { ww.max = false; ww.x = Math.max(0, e.clientX - r.left - ww.w / 2); ww.y = 0; deskSync(); }
+    const sx = e.clientX - ww.x, sy = e.clientY - ww.y;
+    let snap = null, moved = false;
+    bar.setPointerCapture(e.pointerId);
+    document.body.classList.add('dragging');
+    bar.onpointermove = (ev) => {
+      moved = true;
+      ww.x = Math.min(Math.max(ev.clientX - sx, 120 - ww.w), r.width - 120);
+      ww.y = Math.min(Math.max(ev.clientY - sy, 0), r.height - 40);
+      Object.assign(el.style, { left: ww.x + 'px', top: ww.y + 'px' });
+      const px = ev.clientX - r.left, py = ev.clientY - r.top;
+      snap = px < 10 ? 'left' : px > r.width - 10 ? 'right' : py < 6 ? 'max' : null;
+      deskSnapHint(snap, r);
+    };
+    bar.onpointerup = bar.onpointercancel = () => {
+      bar.onpointermove = bar.onpointerup = bar.onpointercancel = null;
+      document.body.classList.remove('dragging');
+      deskSnapHint(null);
+      if (moved && snap) deskSnap(ww, snap, r);
+      deskSync();
+    };
+  };
+  const rs = $('.win-rs', el);
+  rs.onpointerdown = (e) => {
+    const ww = me(); deskFocus(ww.id); ww.max = false; deskSync();
+    const sx = e.clientX, sy = e.clientY, w0 = ww.w, h0 = ww.h;
+    rs.setPointerCapture(e.pointerId);
+    document.body.classList.add('dragging');
+    rs.onpointermove = (ev) => {
+      ww.w = Math.max(340, w0 + ev.clientX - sx); ww.h = Math.max(220, h0 + ev.clientY - sy);
+      Object.assign(el.style, { width: ww.w + 'px', height: ww.h + 'px' });
+    };
+    rs.onpointerup = rs.onpointercancel = () => { rs.onpointermove = rs.onpointerup = rs.onpointercancel = null; document.body.classList.remove('dragging'); deskSync(); };
+  };
+}
+function deskSnapHint(snap, r) {
+  const h = $('#snapHint'); if (!h) return;
+  h.hidden = !snap;
+  if (!snap) return;
+  const half = r.width / 2;
+  Object.assign(h.style, { left: (snap === 'right' ? half : 0) + 'px', top: 0, width: (snap === 'max' ? r.width : half) + 'px', height: r.height + 'px' });
+}
+function deskSnap(w, snap, r) {
+  if (snap === 'max') { w.max = true; return; }
+  Object.assign(w, { max: false, x: snap === 'right' ? Math.round(r.width / 2) : 0, y: 0, w: Math.round(r.width / 2), h: Math.round(r.height) });
+}
+// Avoimet ikkunat rinnakkain: 1–3 vierekkäin, useampi ruudukkona
+function deskTile() {
+  const vis = desk.wins.filter((w) => !w.min).sort((a, b) => a.z - b.z);
+  if (!vis.length) return;
+  const r = deskEl().getBoundingClientRect();
+  const cols = vis.length <= 3 ? vis.length : Math.ceil(Math.sqrt(vis.length));
+  const rows = Math.ceil(vis.length / cols);
+  const cw = r.width / cols, rh = r.height / rows;
+  vis.forEach((w, i) => Object.assign(w, { max: false, x: Math.round((i % cols) * cw), y: Math.round(Math.floor(i / cols) * rh), w: Math.round(cw), h: Math.round(rh) }));
+  deskSync();
+}
+window.addEventListener('message', (e) => {
+  if (e.origin !== location.origin || !DESKTOP() || !e.data?.lockoutWin) return;
+  const w = desk.wins.find((x) => String(x.id) === String(e.data.lockoutWin));
+  if (!w) return;
+  if (e.data.title) { w.title = e.data.title; w.hash = e.data.hash || w.hash; const f = $(`.win[data-id="${w.id}"] iframe`); if (f) f.title = w.title; }
+  if (e.data.focus && desk.focus !== w.id) { deskFocus(w.id); $('#startMenu') && ($('#startMenu').hidden = true); }
+  if (e.data.open) deskOpen(e.data.open);
+  if (e.data.unread !== undefined) setUnread(e.data.unread);
+  deskSync();
+});
+
+// ======================= Tiedoston katselu (PI-kaaviot) =======================
+// Kuvaa voi lähentää ja siirtää. ✂ Rajaa kohta tallentaa valitun alueen omaksi kuvakseen
+// samaan kansioon, ja NET-listalta avattuna liittää sen listaan.
+async function viewFile(id, query) {
+  const f = await api(`api/files/${id}`);
+  const raw = `api/files/${id}/raw`;
+  const img = f.mime?.startsWith('image/');
+  const pdf = f.mime === 'application/pdf';
+  const canCrop = img && isCustomer() && f.mime !== 'image/svg+xml';
+  const netId = Number(query.net) || null;
+  main(`<div class="topbar">${backBtn(netId ? `#/nets/${netId}` : f.equipment_id ? `#/equipment/${f.equipment_id}` : '#/files')}<h1>${esc(f.original_name)}</h1>
+      <span class="muted small">📁 ${esc(f.folder)}${f.plant_name ? ` · 🏭 ${esc(f.plant_name)}` : ''}</span></div>
+    <div class="actions noprint viewer-tools">
+      ${img ? '<button class="btn small" data-z="out" title="Loitonna">−</button><span class="mono small" id="zl"></span><button class="btn small" data-z="in" title="Lähennä">+</button><button class="btn small" data-z="fit">Sovita</button>' : ''}
+      ${canCrop ? '<button class="btn small" id="cropBtn">✂ Rajaa kohta</button>' : ''}
+      <a class="btn small ghost" href="${raw}" target="_blank" rel="noopener">Avaa selaimessa ↗</a>
+      <a class="btn small ghost" href="${raw}?download=1">⬇ Lataa</a>
+    </div>
+    <div id="cropPanel"></div>
+    ${img ? `<div class="pid-view" id="pv"><img id="pimg" src="${raw}" alt="${esc(f.original_name)}" draggable="false"><div class="crop-box" id="cbox" hidden></div></div>
+      <p class="hint noprint">Lähennä hiiren rullalla tai nipistämällä, siirrä vetämällä.${canCrop ? ' ✂ Rajaa kohta: vedä suorakaide kaavion kohdan ympärille, niin kohta tallentuu omaksi kuvakseen.' : ''}</p>`
+    : pdf ? `<iframe class="pid-view pdf" src="${raw}" title="${esc(f.original_name)}"></iframe>
+      <p class="hint">PDF:stä saat kohdan talteen kuvakaappauksella (Windows: Win+Shift+S) ja liität sen NET-listan liitteisiin Ctrl+V:llä.</p>`
+    : `<div class="panel">Tätä tiedostotyyppiä ei voi näyttää selaimessa. <a href="${raw}?download=1">Lataa tiedosto</a>.</div>`}`);
+  if (!img) return;
+  const pv = $('#pv'), im = $('#pimg'), box = $('#cbox');
+  let s = 1, tx = 0, ty = 0, crop = false, rect = null, touched = false;
+  const apply = () => { im.style.transform = `translate(${tx}px,${ty}px) scale(${s})`; $('#zl').textContent = `${Math.round(s * 100)} %`; };
+  const fit = () => {
+    const r = pv.getBoundingClientRect();
+    if (!im.naturalWidth || !r.width) return;
+    s = Math.min(r.width / im.naturalWidth, r.height / im.naturalHeight, 1);
+    tx = (r.width - im.naturalWidth * s) / 2; ty = (r.height - im.naturalHeight * s) / 2; apply();
+  };
+  // Ikkunan koon muuttuessa kaavio sovitetaan uudelleen, kunnes käyttäjä on itse lähentänyt tai siirtänyt
+  new ResizeObserver(() => { if (!touched && document.body.contains(pv)) fit(); }).observe(pv);
+  const zoomAt = (k, cx, cy) => { touched = true; const ns = Math.min(8, Math.max(0.03, s * k)); tx = cx - ((cx - tx) * ns) / s; ty = cy - ((cy - ty) * ns) / s; s = ns; apply(); };
+  if (im.complete) fit(); else im.addEventListener('load', fit);
+  $$('[data-z]').forEach((b) => (b.onclick = () => { const r = pv.getBoundingClientRect(); if (b.dataset.z === 'fit') { touched = false; fit(); } else zoomAt(b.dataset.z === 'in' ? 1.25 : 0.8, r.width / 2, r.height / 2); }));
+  pv.addEventListener('wheel', (e) => { e.preventDefault(); const r = pv.getBoundingClientRect(); zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+  const pts = new Map();
+  const local = (e) => { const r = pv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  pv.onpointerdown = (e) => {
+    pv.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, local(e));
+    if (crop && pts.size === 1) { const p = local(e); rect = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }; }
+  };
+  pv.onpointermove = (e) => {
+    if (!pts.has(e.pointerId)) return;
+    const p = local(e), prev = pts.get(e.pointerId);
+    if (crop && rect) {
+      rect.x1 = p.x; rect.y1 = p.y;
+      Object.assign(box.style, { left: Math.min(rect.x0, rect.x1) + 'px', top: Math.min(rect.y0, rect.y1) + 'px', width: Math.abs(rect.x1 - rect.x0) + 'px', height: Math.abs(rect.y1 - rect.y0) + 'px' });
+      box.hidden = false;
+    } else if (pts.size === 1) { touched = true; tx += p.x - prev.x; ty += p.y - prev.y; apply(); }
+    else if (pts.size === 2) {
+      const [a, b] = [...pts.entries()].map(([k, v]) => (k === e.pointerId ? p : v));
+      const [a0, b0] = [...pts.values()];
+      const d0 = Math.hypot(a0.x - b0.x, a0.y - b0.y), d1 = Math.hypot(a.x - b.x, a.y - b.y);
+      if (d0 > 0) zoomAt(d1 / d0, (a.x + b.x) / 2, (a.y + b.y) / 2);
+    }
+    pts.set(e.pointerId, p);
+  };
+  pv.onpointerup = pv.onpointercancel = (e) => {
+    pts.delete(e.pointerId);
+    if (crop && rect) { const r = rect; rect = null; cropDone(r); }
+  };
+  const setCrop = (on) => { crop = on; pv.classList.toggle('cropping', on); const b = $('#cropBtn'); if (b) { b.textContent = on ? '✂ Vedä alue kaaviosta… (peru)' : '✂ Rajaa kohta'; b.classList.toggle('primary', on); } if (!on) box.hidden = true; };
+  $('#cropBtn')?.addEventListener('click', () => setCrop(!crop));
+  const cropDone = (r) => {
+    // näytön koordinaatit → kuvan pikselit
+    const ix = Math.max(0, (Math.min(r.x0, r.x1) - tx) / s), iy = Math.max(0, (Math.min(r.y0, r.y1) - ty) / s);
+    const iw = Math.min(im.naturalWidth - ix, Math.abs(r.x1 - r.x0) / s), ih = Math.min(im.naturalHeight - iy, Math.abs(r.y1 - r.y0) / s);
+    if (iw < 8 || ih < 8) { box.hidden = true; return; }
+    const c = document.createElement('canvas');
+    c.width = Math.round(iw); c.height = Math.round(ih);
+    c.getContext('2d').drawImage(im, ix, iy, iw, ih, 0, 0, c.width, c.height);
+    setCrop(false);
+    c.toBlob((blob) => {
+      const url = URL.createObjectURL(blob);
+      const base = f.original_name.replace(/\.[^.]+$/, '');
+      $('#cropPanel').innerHTML = `<form class="panel crop-form" id="cropF" data-nodirty><h3>Rajattu kohta</h3><img class="crop-prev" src="${url}" alt="Rajattu kohta">
+        <div class="field"><label>Nimi</label><input name="name" value="${esc(base)} – kohta" required></div>
+        ${netId ? '<label class="check"><input type="checkbox" name="attach" checked> Liitä NET-listaan</label>' : ''}
+        <div class="actions"><button class="btn primary">Tallenna kuvaksi</button><button type="button" class="btn ghost" id="cropCancel">Peruuta</button></div></form>`;
+      $('#cropCancel').onclick = () => { $('#cropPanel').innerHTML = ''; URL.revokeObjectURL(url); };
+      $('#cropF').onsubmit = async (ev) => {
+        ev.preventDefault();
+        const name = ev.target.name.value.trim() || `${base} – kohta`;
+        const fd = new FormData();
+        fd.append('files', new File([blob], `${name}.png`, { type: 'image/png' }));
+        fd.append('folder', f.folder);
+        if (f.equipment_id) fd.append('equipment_id', f.equipment_id); else if (f.plant_id) fd.append('plant_id', f.plant_id);
+        const up = await act(() => api('api/files', { method: 'POST', form: fd }));
+        if (!up) return;
+        if (netId && ev.target.attach?.checked && !(await act(() => api(`api/nets/${netId}/files`, { method: 'POST', body: { file_id: up[0].id } })))) return;
+        toast(netId && ev.target.attach?.checked ? 'Kohta tallennettu ja liitetty NET-listaan' : `Kohta tallennettu kansioon ${f.folder}`, 'success');
+        $('#cropPanel').innerHTML = ''; URL.revokeObjectURL(url);
+      };
+    }, 'image/png');
+  };
+}
+
 // ======================= PWA ja push =======================
 const b64ToU8 = (b64) => { const p = '='.repeat((4 - (b64.length % 4)) % 4); const raw = atob((b64 + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...raw].map((c) => c.charCodeAt(0))); };
 async function enablePush() {
@@ -2034,7 +2430,7 @@ async function refreshMe() { ME = await api('api/me'); }
 async function boot() {
   try { await refreshMe(); } catch (e) { return e.status === 401 ? undefined : renderAuth(); } // 401: api() näytti jo oikean näkymän
   renderShell();
-  connectEvents();
+  if (!IN_FRAME) connectEvents(); // ikkunat saavat tapahtumat työpöydältä
   route();
   // Push-tilaus uusitaan hiljaa, jos lupa on jo annettu
   if ('Notification' in window && Notification.permission === 'granted' && 'serviceWorker' in navigator) {

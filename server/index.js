@@ -582,6 +582,12 @@ function canReadFile(user, f) {
   const nets = q.all(`SELECT net_id FROM net_files WHERE file_id=?`, f.id).map((r) => r.net_id);
   return nets.some((n) => canSeeNet(user, q.get(`SELECT * FROM net_forms WHERE id=?`, n)));
 }
+api.get('/files/:id', wrap((req, res) => {
+  const f = q.get(`SELECT f.*, p.name plant_name FROM files f LEFT JOIN plants p ON p.id=f.plant_id WHERE f.id=?`, req.params.id);
+  if (!f || !canReadFile(req.user, f)) fail('Tiedostoa ei löytynyt', 404);
+  const { id, original_name, mime, size, folder, plant_id, plant_name, equipment_id, created_at } = f;
+  res.json({ id, original_name, mime, size, folder, plant_id, plant_name, equipment_id, created_at });
+}));
 api.get('/files/:id/raw', wrap((req, res) => {
   const f = q.get(`SELECT * FROM files WHERE id=?`, req.params.id);
   if (!f || !canReadFile(req.user, f)) fail('Tiedostoa ei löytynyt', 404);

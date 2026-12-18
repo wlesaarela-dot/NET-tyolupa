@@ -31,6 +31,8 @@ Käyttäjälle näkyvä nimi on LOCKOUT. Tekniset tunnukset pysyvät ennallaan: 
 - Työkohteen vaaranarviointi ja sähkötyön vaaranarviointi ovat LMRA:ita: jokainen työntekijä tekee omansa ennen työn aloitusta. Sähkötyön LMRA vain sähköalan ammattilaisille.
 - Tulityöluvasta ei lähetetä sähköpostia valvontaan. Todisteena on muuttumaton loki ja suojelun lukuoikeus.
 - Luvan, NET-tilan ja laitoksen näkymissä on "← Takaisin" (`backBtn`), joka palaa sinne, mistä tultiin.
+- Kaksi näkymätilaa: tablettitila (sivupalkki, yksi näkymä) ja työpöytätila (ikkunat ja tehtäväpalkki, `renderDesktop`). Jokainen ikkuna on sama sovellus iframessa (`?win=N`), irrotettu ikkuna `?pop=1`. Oletus: työpöytä, jos näyttö on vähintään 1200 px leveä ja käytössä on hiiri; valinta tallentuu selaimeen (`uiMode`). Tapahtumavirta on vain pääsivulla, ja se välittää tapahtumat ikkunoille.
+- PI-kaavio avautuu katselunäkymään (`#/file/:id`), jossa kohdan voi rajata omaksi kuvakseen ja liittää NET-listaan. Kuvakaappauksen voi liittää Ctrl+V:llä NET-listan, laitteen ja tiedostojen sivuilla.
 
 ## Avoimet kysymykset (kysy Villeltä, älä päätä itse)
 1. Vaihdetaanko "urakoitsija" sanaksi "työnsuorittaja" kaikkialla?

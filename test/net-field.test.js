@@ -87,6 +87,14 @@ test('insinööri laatii listan, operaattori lukitsee järjestyksessä todistusk
   assert.equal(r.body.points[1].photos.length, 1);
   const fileId = r.body.points[1].photos[0].id;
   assert.equal((await fetch(`${base}/api/files/${fileId}/raw`)).status, 401);
+  // Katselunäkymän tiedot: nimi, kansio ja laitos; ilman kirjautumista ei mitään
+  assert.equal((await fetch(`${base}/api/files/${fileId}`)).status, 401);
+  r = await op('GET', `/api/files/${fileId}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.id, fileId);
+  assert.ok(r.body.folder && r.body.mime.startsWith('image/'));
+  assert.equal(r.body.stored_name, undefined);
+  assert.equal((await op('GET', '/api/files/999999')).status, 404);
   assert.equal((await op('POST', `/api/nets/${net.id}/points/${v101.id}/complete`, { lock_no: 'L-2' })).status, 200);
 
   // Pääkäyttäjä vaihtaa kuvan vahvaksi suositukseksi: ohitus vaatii vahvistuksen ja kirjataan
