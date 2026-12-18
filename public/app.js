@@ -151,7 +151,7 @@ function formSectionView(s, f) {
   let body = '';
   if (s.kind === 'fields') {
     const rows = s.items.filter(([k]) => v(k));
-    body = rows.length ? `<dl class="kv">${rows.map(([k, l]) => `<dt>${esc(l)}</dt><dd>${esc(v(k))}</dd>`).join('')}</dl>` : '<p class="muted small">Ei täytetty.</p>';
+    body = rows.length ? `<dl class="kv">${rows.map(([k, l]) => `<dt>${esc(l)}</dt><dd>${linkPhones(esc(v(k)))}</dd>`).join('')}</dl>` : '<p class="muted small">Ei täytetty.</p>';
   } else if (s.kind === 'check') {
     const rows = s.items.filter(([k]) => v(k));
     body = rows.length ? `<ul class="fchecked">${rows.map(([k, l]) => `<li>✔ ${esc(l)}${v(`${k}.detail`) ? `: <span class="muted">${esc(v(`${k}.detail`))}</span>` : ''}</li>`).join('')}</ul>` : (other ? '' : '<p class="muted small">Ei valintoja.</p>');
@@ -342,7 +342,7 @@ function navItems() {
   } else {
     items.push(['#/permits', '📋', 'Omat työluvat'], ['#/hours', '⏱', 'Omat tunnit'], ['#/site-permits', '🪪', 'Työmaaluvat']);
   }
-  items.push(['#/notifications', '🔔', 'Ilmoitukset', 'notif'], ['#/settings', '⚙', 'Asetukset']);
+  items.push(['#/alarms', '🆘', 'Hälytykset'], ['#/notifications', '🔔', 'Ilmoitukset', 'notif'], ['#/settings', '⚙', 'Asetukset']);
   return items;
 }
 function renderShell() {
@@ -361,7 +361,7 @@ function renderShell() {
   bindTheme();
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
   renderDevSwitch();
-  if ($('#logout')) $('#logout').onclick = async (e) => { e.preventDefault(); await api('api/auth/logout', { method: 'POST' }).catch(() => {}); ME = null; location.hash = '#/'; renderAuth(); };
+  if ($('#logout')) $('#logout').onclick = async (e) => { e.preventDefault(); await api('api/auth/logout', { method: 'POST' }).catch(() => {}); ME = null; localStorage.setItem(SOS_KEY, JSON.stringify({ ...sosCtx(), permits: [], open: [] })); location.hash = '#/'; renderAuth(); };
   setUnread(ME.unread);
 }
 function setUnread(n) {
@@ -397,6 +397,8 @@ const ROUTES = [
   [/^\/settings$/, viewSettings],
   [/^\/locks$/, viewLocks],
   [/^\/notifications$/, viewNotifications],
+  [/^\/alarms$/, viewAlarms, ['alarm']],
+  [/^\/alarms\/(\d+)$/, viewAlarm, ['alarm']],
 ];
 function parseHash() {
   const h = location.hash.replace(/^#/, '') || '/';
@@ -442,8 +444,10 @@ function connectEvents() {
   };
   es.onmessage = (ev) => {
     const e = JSON.parse(ev.data);
+    if (e.type === 'alarm_update') { onAlarmUpdate(e.alarm); if (currentRoute?.live.includes('alarm') && !$('#main [data-dirty]')) currentRoute.run(); return; }
+    if (e.type === 'permit') refreshSosCtx();
     if (e.type === 'notification') {
-      toast(e.title + (e.body ? ` – ${e.body}` : ''), e.level || 'info');
+      if (!(e.level === 'danger' && String(e.link).startsWith('#/alarms/'))) toast(e.title + (e.body ? ` – ${e.body}` : ''), e.level || 'info');
       setUnread((ME.unread || 0) + 1);
       return;
     }
@@ -490,7 +494,7 @@ async function viewDashboard(_, query, soft) {
       <a class="stat ${d.site_pending ? 'warn' : ''}" href="#/site-permits"><div class="n">${d.site_pending}</div><div class="l">Työmaalupahakemukset</div></a>
       <a class="stat ${d.hour_warnings ? 'danger' : ''}" href="#/hours"><div class="n">${d.hours_pending}</div><div class="l">Tuntikirjaukset kuitattavana${d.hour_warnings ? ` · ${d.hour_warnings} varoitusta` : ''}</div></a>
     </div>
-    ${expiringList.length ? `<div class="alert danger" style="margin-top:1rem"><b>Työluvat, jotka vanhenevat pian tai ovat vanhentuneet ilman kuittausta</b><ul>${expiringList.map((p) => `<li><a href="#/permits/${p.id}">${esc(p.number)} ${esc(p.title)}</a> – voimassa ${fmt(p.valid_to)} asti ${new Date(p.valid_to) < new Date() ? tag('VANHENTUNUT', 'solid danger') : ''}</li>`).join('')}</ul></div>` : ''}
+    ${expiringList.length ? `<div class="alert danger" style="margin-top:1rem"><b>Työluvat, jotka vanhenevat pian tai ovat vanhentuneet ilman kuittausta</b><ul>${expiringList.map((p) => `<li><a href="#/permits/${p.id}">${esc(p.number)} ${esc(p.title)}</a> – voimassa ${fmt(p.valid_to)} asti ${new Date(p.valid_to) < new Date() ? tag('VANHENTUNUT', 'solid danger') : ''}${(p.workers || []).map((w) => ` · ${esc(w.name)} ${callLink(w.name, w.phone)}`).join('')}</li>`).join('')}</ul></div>` : ''}
     <h2>Avoimet työluvat</h2>
     ${permitCards(openPermits) || '<p class="muted">Ei avoimia työlupia.</p>'}
     <h2>Avoimet NET-tilat</h2>
@@ -675,6 +679,17 @@ function permitFormView(p, f) {
   return `<div class="panel pform-view"><h2>Työkohteen vaaranarviointi</h2><div class="fgrid">${PF().base.sections.map((sec) => formSectionShort(sec, f)).join('')}</div></div>
     ${addonDefs(p).map((a) => `<div class="panel pform-view addon-view"><h2>${a.icon} ${esc(a.label)}</h2><div class="fgrid">${a.sections.map((sec) => formSectionShort(sec, f)).join('')}</div></div>`).join('')}`;
 }
+/** Hätätilanteessa: tehtaan numerot, osoite ja luvan sijainti. Näkyy luvalla ja tulosteessa. */
+const emergencyLine = (p) => (p.emergency?.numbers || [{ number: '112', label: 'Yleinen hätänumero' }]).map((n) => `${n.label ? n.label + ' ' : ''}${n.number}`).join(', ');
+function emergencyPanel(p, fv) {
+  const f = fv || {};
+  const rows = [['Taso', f['info.level']], ['Pilari', f['info.pillar']], ['Lähin ovi', f['info.door']], ['Lähin palopainike', f['info.callpoint']]].filter(([, v]) => v);
+  return `<div class="panel emergency"><h3>🆘 Hätätilanteessa</h3>
+    <div class="em-calls">${(p.emergency?.numbers || []).map((n, i) => `<a class="btn ${i ? '' : 'danger solid'} big" href="${telHref(n.number)}">📞 ${esc(n.number)} <span class="small">${esc(n.label || '')}</span></a>`).join(' ')}</div>
+    <dl class="kv">${p.emergency?.address ? `<dt>Osoite</dt><dd>${esc(p.emergency.address)}</dd>` : ''}${rows.map(([l, v]) => `<dt>${l}</dt><dd><b>${esc(v)}</b></dd>`).join('')}</dl>
+    ${!rows.length ? '<p class="hint">Sijaintia (taso, pilari, lähin ovi) ei ole merkitty luvalle. Lisää se kohtaan Työkohteen tarkenteet.</p>' : ''}
+    <button class="btn noprint" id="learnSafety">Tutustu turvallisuustietoihin</button></div>`;
+}
 /** Tulosteen kuittausrivit paperille (näkyy vain tulosteessa). */
 function permitPrintSigns(p) {
   const line = '<span class="signline"></span>';
@@ -682,7 +697,7 @@ function permitPrintSigns(p) {
     <tr><td>Työluvan antaja</td><td>${p.approved_by_name ? `${esc(p.approved_by_name)}, ${fmt(p.approved_at)}` : ''}</td><td>${line}</td></tr>
     ${p.workers.map((w) => `<tr><td>Työn suorittaja: lupa käyty läpi</td><td>${esc(w.name)}</td><td>${line}</td></tr>`).join('')}
     <tr><td>Työ valmis: työkohde siivottu ja testattu</td><td>${p.completed_by_name ? `${esc(p.completed_by_name)}, ${fmt(p.completed_at)}` : 'Pvm ja klo'}</td><td>${line}</td></tr>
-  </tbody></table><p class="small">Hätänumero 112. Tulostettu ${fmt(new Date().toISOString())}.</p></div>`;
+  </tbody></table><p class="small">${esc(emergencyLine(p))}. Tulostettu ${fmt(new Date().toISOString())}.</p></div>`;
 }
 
 async function viewPermit(id, _, soft) {
@@ -693,7 +708,7 @@ async function viewPermit(id, _, soft) {
   const fv = p.checklist?.v === 2 ? p.checklist.f || {} : null;
   (soft ? keepScroll : main)(`${backBtn('#/permits')}<div class="print-head printonly">${LOGO}<span>Työlupa ${esc(p.number || '')}</span></div>
     <div class="topbar"><h1>${permitIcons(p)} ${esc(p.number || p.template_name || '')} ${esc(p.title)}</h1>${permitStatusTag(p)}</div>
-    ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä työtä ole kuitattu valmiiksi.</b> Kuittaa työ valmiiksi tai jatka voimassaoloa.</div>` : ''}
+    ${expired ? `<div class="alert danger"><b>Työlupa on vanhentunut ${fmt(p.valid_to)} eikä työtä ole kuitattu valmiiksi.</b> Kuittaa työ valmiiksi tai jatka voimassaoloa.${p.workers.some((w) => w.phone) ? ` Soita työntekijälle: ${p.workers.filter((w) => w.phone).map((w) => `${esc(w.name)} ${callLink(w.name, w.phone)}`).join(', ')}` : ''}</div>` : ''}
     ${p.net?.status === 'release_requested' ? `<div class="alert danger"><b>⚠ Tilaaja on lähettänyt NET-tilan purkupyynnön.</b> Lopeta työt turvallisesti ja kuittaa työlupa valmiiksi.</div>` : ''}
     ${p.blockers.length ? `<div class="alert ${p.status === 'waiting_net' ? 'warn' : 'info'}"><b>${p.status === 'waiting_net' ? 'Työlupa odottaa NET-tilaa.' : 'Ennen myöntämistä:'}</b><ul>${p.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
     <div class="actions" style="margin-bottom:1rem">
@@ -716,15 +731,16 @@ async function viewPermit(id, _, soft) {
         <dt>Laite</dt><dd>${p.equipment ? `<a href="#/equipment/${p.equipment.id}">${esc(p.equipment.position)} ${esc(p.equipment.name)}</a>` : '–'}</dd>
         <dt>Sijainti</dt><dd>${esc(p.location || '–')}</dd>
         <dt>Voimassa</dt><dd>${fmt(p.valid_from)} – ${fmt(p.valid_to)}</dd>
-        <dt>Laatija</dt><dd>${esc(p.created_by_name || '–')}</dd>
-        <dt>Myöntäjä</dt><dd>${p.approved_by_name ? `${esc(p.approved_by_name)}, ${fmt(p.approved_at)}` : '–'}</dd>
+        <dt>Laatija</dt><dd>${esc(p.created_by_name || '–')} ${callLink(p.created_by_name, p.created_by_phone)}</dd>
+        <dt>Myöntäjä</dt><dd>${p.approved_by_name ? `${esc(p.approved_by_name)}, ${fmt(p.approved_at)} ${callLink(p.approved_by_name, p.approved_by_phone)}` : '–'}</dd>
         <dt>Kuitattu valmiiksi</dt><dd>${p.completed_by_name ? `${esc(p.completed_by_name)}, ${fmt(p.completed_at)}` : '–'}</dd>
       </dl>${p.description ? `<h3>Kuvaus</h3><p style="white-space:pre-wrap">${esc(p.description)}</p>` : ''}</div>
       <div>
+        ${p.status !== 'template' ? emergencyPanel(p, fv) : ''}
         <div class="panel"><h3>NET-tila</h3>${p.requires_net
     ? (p.net ? `<div class="net-banner ${p.net.status}">🔒 ${esc(NET_STATUS[p.net.status][0])}</div><a href="#/nets/${p.net.id}">${esc(p.net.number)} ${esc(p.net.title)}</a>` : '<div class="alert warn">NET vaaditaan, mutta kaavaketta ei ole vielä liitetty.</div>')
     : '<p class="muted">Työ ei vaadi NET-tilaa.</p>'}</div>
-        <div class="panel"><h3>Työntekijät</h3>${p.workers.length ? `<ul>${p.workers.map((w) => `<li>${esc(w.name)} <span class="muted small">${esc(w.org_name)}${w.phone ? ' · ' + esc(w.phone) : ''}</span></li>`).join('')}</ul>` : '<p class="muted">Ei työntekijöitä.</p>'}</div>
+        <div class="panel"><h3>Työntekijät</h3>${p.workers.length ? `<ul>${p.workers.map((w) => `<li>${esc(w.name)} <span class="muted small">${esc(w.org_name)}</span> ${callLink(w.name, w.phone)}</li>`).join('')}</ul>` : '<p class="muted">Ei työntekijöitä.</p>'}</div>
         ${fv ? '' : `<div class="panel"><h3>Tarkistuslista</h3>${Object.entries(cl).map(([k, l]) => `<div>${p.checklist[k] ? '✅' : '⬜'} ${esc(l)}</div>`).join('')}${p.checklist.notes ? `<p class="small">${esc(p.checklist.notes)}</p>` : ''}</div>`}
       </div>
     </div>
@@ -735,6 +751,7 @@ async function viewPermit(id, _, soft) {
   $('#complete')?.addEventListener('click', async () => { if (confirm('Kuitataanko työ valmiiksi? Työalue on siivottu ja työ on päättynyt.') && await act(() => api(`api/permits/${id}/complete`, { method: 'POST' }), 'Työ kuitattu valmiiksi')) reload(); });
   $('#cancel')?.addEventListener('click', async () => { if (confirm('Perutaanko työlupa?') && await act(() => api(`api/permits/${id}/cancel`, { method: 'POST' }), 'Työlupa peruttu')) reload(); });
   $('#delTpl')?.addEventListener('click', async () => { if (confirm('Poistetaanko pohja?') && await act(() => api(`api/permits/${id}`, { method: 'DELETE' }), 'Pohja poistettu')) location.hash = '#/templates'; });
+  $('#learnSafety')?.addEventListener('click', () => openSos({ permitId: p.id, learn: true }));
   $('#tpl')?.addEventListener('click', async () => { const name = prompt('Pohjan nimi', p.title); if (name) await act(() => api(`api/permits/${id}/save-template`, { method: 'POST', body: { name } }), 'Pohja tallennettu'); });
   $('#extend')?.addEventListener('click', async () => {
     const h = prompt('Jatketaan voimassaoloa tunteina nykyisestä päättymisajasta', '4');
@@ -1792,7 +1809,7 @@ async function viewUsers() {
   main(`<h1>${isAdmin() ? 'Käyttäjät' : 'Henkilöstö'}</h1>
     ${isContractorAdmin() ? `<div class="alert info">Lisää työntekijä henkilöstöön. Työntekijä luo itse tunnuksensa kirjautumissivun <b>Työntekijä</b>-välilehdellä samalla sähköpostilla ja yrityskoodilla <b class="mono">${esc(ME.org.join_code)}</b>.</div>` : ''}
     <div class="panel table-wrap"><table><thead><tr><th>Nimi</th><th>Sähköposti</th><th>Puhelin</th><th>Rooli</th><th>Tila</th><th></th></tr></thead><tbody>
-      ${users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.phone || '')}</td>
+      ${users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td class="nowrap">${esc(u.phone || '')} <button class="btn small ghost" data-phone="${u.id}" data-cur="${esc(u.phone || '')}" title="Muokkaa puhelinnumeroa">✎</button></td>
         <td><select data-role="${u.id}" ${u.id === ME.user.id ? 'disabled' : ''}>${roles.map((r) => `<option value="${r}" ${sel(r, u.role)}>${ROLES[r]}</option>`).join('')}</select></td>
         <td>${!u.active ? tag('Poistettu käytöstä', 'muted') : u.registered ? tag('Aktiivinen', 'ok') : tag('Ei vielä tunnusta', 'warn')}</td>
         <td class="nowrap">${u.id !== ME.user.id ? `<button class="btn small" data-toggle="${u.id}" data-active="${u.active}">${u.active ? 'Poista käytöstä' : 'Ota käyttöön'}</button>` : ''}
@@ -1806,12 +1823,13 @@ async function viewUsers() {
   $('#uf').onsubmit = async (e) => { e.preventDefault(); if (await act(() => api('api/users', { method: 'POST', body: formData(e.target) }), 'Lisätty')) viewUsers(); };
   $$('[data-role]').forEach((s) => (s.onchange = () => act(() => api(`api/users/${s.dataset.role}`, { method: 'PUT', body: { role: s.value } }), 'Rooli vaihdettu')));
   $$('[data-toggle]').forEach((b) => (b.onclick = async () => { if (await act(() => api(`api/users/${b.dataset.toggle}`, { method: 'PUT', body: { active: b.dataset.active !== '1' } }))) viewUsers(); }));
+  $$('[data-phone]').forEach((b) => (b.onclick = async () => { const ph = prompt('Puhelinnumero', b.dataset.cur); if (ph !== null && await act(() => api(`api/users/${b.dataset.phone}`, { method: 'PUT', body: { phone: ph.trim() } }), 'Tallennettu')) viewUsers(); }));
   $$('[data-pw]').forEach((b) => (b.onclick = async () => { const pw = prompt('Uusi salasana (väh. 8 merkkiä)'); if (pw) await act(() => api(`api/users/${b.dataset.pw}`, { method: 'PUT', body: { password: pw } }), 'Salasana vaihdettu'); }));
 }
 
 // ======================= Asetukset =======================
 async function viewSettings() {
-  const links = await api('api/org/links');
+  const [links, orgUsers] = await Promise.all([api('api/org/links'), isAdmin() ? api('api/users') : Promise.resolve([])]);
   const s = ME.org.settings || {};
   const boardUrl = ME.org.display_token ? `${new URL('board.html', location.href).href.split('#')[0]}?t=${ME.org.display_token}` : '';
   main(`<h1>Asetukset</h1>
@@ -1821,6 +1839,8 @@ async function viewSettings() {
         <p class="muted small">Tumma tila on oletus, jotta näyttö ei hohda pimeässä valvomossa.</p>
         <button class="btn" id="push">🔔 Ota push-ilmoitukset käyttöön</button> <button class="btn ghost small" id="pushTest">Lähetä testi</button>
         <p class="hint">iPhonessa ja iPadissa lisää sovellus ensin kotivalikkoon (Jaa → Lisää Koti-valikkoon), jolloin push-ilmoitukset toimivat.</p>
+        <h3>Oma puhelinnumero</h3><form id="phf" data-nodirty class="actions"><input name="phone" value="${esc(ME.user.phone || '')}" placeholder="040 123 4567" style="max-width:220px"><button class="btn">Tallenna</button></form>
+        <p class="hint">Näkyy luvalla ja hälytyksessä, jotta sinulle voidaan soittaa.</p>
         <h3>Vaihda salasana</h3><form id="pwf" data-nodirty><div class="field"><input type="password" name="current" placeholder="Nykyinen salasana" required></div>
           <div class="field"><input type="password" name="password" placeholder="Uusi salasana (väh. 8)" minlength="8" required></div><button class="btn">Vaihda</button></form>
       </div>
@@ -1847,6 +1867,7 @@ async function viewSettings() {
           <div class="hint">Operaattorit saavat ilmoituksen, kun lista siirtyy lukittavaksi. 0 = alkuhetkellä.</div></div>
         <div class="field" style="margin-top:.6rem"><label>Varoita vanhenevasta työluvasta (minuuttia ennen)</label><input type="number" name="expiryWarnMinutes" min="5" value="${s.expiryWarnMinutes}" style="max-width:140px"></div>
         <button class="btn primary">Tallenna</button></form>
+      ${alarmSettingsPanel(orgUsers)}
       <div class="panel"><h3>📺 Valvomonäyttö</h3><p class="muted small">Avaa osoite TV:ssä tai valvomon näytöllä. Näyttö päivittyy reaaliajassa eikä vaadi kirjautumista. Pidä osoite vain omassa käytössä.</p>
         <input readonly value="${esc(boardUrl)}" id="boardUrl" onclick="this.select()"><div class="actions" style="margin-top:.6rem"><a class="btn" target="_blank" href="${esc(boardUrl)}">Avaa</a><button class="btn ghost" id="newToken">Luo uusi osoite</button></div></div>` : ''}
     </div>`);
@@ -1858,6 +1879,8 @@ async function viewSettings() {
   $('#sf')?.addEventListener('submit', async (e) => { e.preventDefault(); if (await act(() => api('api/org', { method: 'PUT', body: { settings: formData(e.target) } }), 'Asetukset tallennettu')) { await refreshMe(); viewSettings(); } });
   bindDeptSettings();
   bindLockSettings();
+  bindAlarmSettings();
+  $('#phf').onsubmit = async (e) => { e.preventDefault(); if (await act(() => api('api/me/prefs', { method: 'PUT', body: { phone: e.target.phone.value } }), 'Puhelinnumero tallennettu')) await refreshMe(); };
   $('#newToken')?.addEventListener('click', async () => { if (confirm('Vanha näyttöosoite lakkaa toimimasta. Jatketaanko?') && await act(() => api('api/org/display-token', { method: 'POST' }))) { await refreshMe(); viewSettings(); } });
 }
 
@@ -2013,6 +2036,320 @@ async function viewNotifications() {
   $('#readAll').onclick = async () => { await act(() => api('api/notifications/read', { method: 'POST' })); setUnread(0); viewNotifications(); };
 }
 
+// ======================= Hälytä apua =======================
+// Rajat: sovellus ei korvaa hätänumeroon soittamista. Soittopainikkeet ja ohjeet näytetään ensin ja ne toimivat
+// ilman verkkoa (viimeksi haetut tiedot tallennetaan laitteelle). Hälytys valvomoon lähtee vasta liukukytkimellä.
+const SOS_KEY = 'lockout-sos';
+const SOS_DEFAULT = { customers: [{ id: null, name: '', numbers: [{ label: 'Yleinen hätänumero', number: '112' }], address: '', instructions: '', safety: '' }], permits: [], kinds: { injury: 'Tapaturma', fire: 'Tulipalo', gas: 'Kaasu- tai kemikaalivuoto', other: 'Muu hätä' }, open: [] };
+const sosCtx = () => { try { return JSON.parse(localStorage.getItem(SOS_KEY)) || SOS_DEFAULT; } catch { return SOS_DEFAULT; } };
+// Tehdaskartan turvapisteet (lähimmät luvan työkohteesta)
+const SAFETY_LABELS = { exit: 'Poistumistie', exit2: 'Toinen poistumistie', stairs: 'Portaat', shower: 'Hätäsuihku', eyewash: 'Silmähuuhde', firstaid: 'Ensiapu', aed: 'Defibrillaattori', alarm: 'Palopainike', hydrant: 'Paloposti', extinguisher: 'Sammutin', assembly: 'Kokoontumispaikka' };
+let sos = null; // avoimen hälytysnäkymän tila
+const telHref = (n) => 'tel:' + String(n || '').replace(/[^\d+]/g, '');
+/** Soitettava numero luvan yhteyshenkilölle: napautus kysyy ensin "Soitetaanko?". */
+const callLink = (name, phone) => (phone ? `<a class="call" href="${telHref(phone)}" data-call-name="${esc(name || '')}" data-call-no="${esc(phone)}">📞 ${esc(phone)}</a>` : '');
+/** Vapaatekstin puhelinnumerot napautettaviksi (esim. "Timo 040 123 4567"). Teksti on jo esc():llä suojattu. */
+const linkPhones = (html) => html.replace(/(\+?\d[\d -]{5,}\d)/g, (m) => (m.replace(/\D/g, '').length >= 7 ? `<a class="call" href="${telHref(m)}" data-call-name="" data-call-no="${m}">📞 ${m}</a>` : m));
+document.addEventListener('click', async (e) => {
+  const a = e.target.closest('a[data-call-no]');
+  if (!a) return;
+  e.preventDefault();
+  if (await confirm(`Soitetaanko${a.dataset.callName ? ' ' + a.dataset.callName + ',' : ''} ${a.dataset.callNo}?`)) location.href = a.href;
+});
+
+async function refreshSosCtx() {
+  if (!ME) return;
+  try {
+    const c = await api('api/alarm/context');
+    localStorage.setItem(SOS_KEY, JSON.stringify(c));
+    if (sos && !sos.alarm && c.open?.[0]) sos.alarm = c.open[0];
+    if (sos) renderSos();
+  } catch { /* ei verkkoa: käytetään laitteelle tallennettuja tietoja */ }
+}
+function mountSos() {
+  if ($('#sosBtn')) return;
+  const b = document.createElement('button');
+  b.id = 'sosBtn';
+  b.className = 'sos-btn noprint';
+  b.innerHTML = '<span aria-hidden="true">🆘</span> Hälytä apua';
+  b.onclick = () => openSos();
+  document.body.appendChild(b);
+}
+/** Avaa hälytysnäkymän. permitId: valmiiksi valittu lupa. learn: avattu tutustumista varten (ei hätää). */
+function openSos({ permitId, learn = false } = {}) {
+  const c = sosCtx();
+  const open = c.open?.find((a) => a.status === 'open');
+  sos = { learn, permitId: permitId ?? open?.permit?.id ?? c.permits[0]?.id ?? null, elsewhere: !c.permits.length, kind: null, alarm: open || null,
+    customerId: c.customers[0]?.id, sending: false, error: null, clientId: null, retry: null };
+  if (permitId) { const p = c.permits.find((x) => x.id === permitId); if (p) sos.customerId = p.org_id; }
+  renderSos();
+  refreshSosCtx();
+}
+function closeSos() { clearTimeout(sos?.retry); sos = null; $('#sosView')?.remove(); document.body.classList.remove('sos-open'); }
+function sosPermit() { return sos.elsewhere ? null : sosCtx().permits.find((p) => p.id === Number(sos.permitId)) || null; }
+function renderSos() {
+  if (!sos) return;
+  const c = sosCtx();
+  const permit = sosPermit();
+  const cust = c.customers.find((x) => x.id === (permit?.org_id ?? sos.customerId)) || c.customers[0] || SOS_DEFAULT.customers[0];
+  const steps = String(cust.instructions || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const loc = permit ? [['Taso', permit.level], ['Pilari', permit.pillar], ['Lähin ovi', permit.door]] : [];
+  const a = sos.alarm;
+  const sent = !!a;
+  const el = $('#sosView') || Object.assign(document.createElement('div'), { id: 'sosView' });
+  // Kenttiin kirjoitettu teksti säilyy uudelleenpiirrossa
+  const keep = Object.fromEntries($$('[data-sos-f]', el).map((i) => [i.dataset.sosF, i.value]));
+  // Hädässä hälytyksen lähetys heti soittotietojen alle; tutustuttaessa ohjeet ja turvallisuustiedot ensin
+  el.className = `sos-view noprint${sos.learn && !sent ? ' learn' : ''}`;
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'sosTitle');
+  el.innerHTML = `<div class="sos-inner">
+    <div class="sos-top"><h1 id="sosTitle">🆘 ${sos.learn && !sent ? 'Hätätilanteen ohjeet ja turvallisuustiedot' : 'Hälytä apua'}</h1><button class="btn" data-sos-close>✕ Sulje</button></div>
+    ${sos.learn && !sent ? '<p class="muted">Tutustu ennen työn aloitusta. Hätätilanteessa sama näkymä aukeaa punaisesta Hälytä apua -painikkeesta.</p>' : ''}
+    ${c.customers.length > 1 && !permit ? `<div class="field"><label>Tehdas</label><select id="sosCust" ${sent ? 'disabled' : ''}>${c.customers.map((x) => `<option value="${x.id}" ${sel(x.id, cust.id)}>${esc(x.name)}</option>`).join('')}</select></div>` : ''}
+    <div class="sos-calls">${cust.numbers.map((n, i) => `<a class="sos-call${i ? ' alt' : ''}" href="${telHref(n.number)}"><span>📞 Soita ${esc(n.number)}</span><small>${esc(n.label || '')}</small></a>`).join('')}</div>
+    <div class="sos-say"><h3>Kerro puhelussa</h3><dl class="kv">
+      ${cust.address ? `<dt>Osoite</dt><dd><b>${esc(cust.address)}</b></dd>` : ''}
+      ${permit ? `<dt>Työ</dt><dd>${esc(permit.number || '')} ${esc(permit.title)}${permit.plant_name ? ` · ${esc(permit.plant_name)}` : ''}${permit.eq_position ? ` · ${esc(permit.eq_position)}` : ''}</dd>
+        ${loc.map(([l, v]) => `<dt>${l}</dt><dd>${v ? `<b>${esc(v)}</b>` : '<span class="muted">ei merkitty luvalle</span>'}</dd>`).join('')}
+        ${permit.location ? `<dt>Työkohde</dt><dd>${esc(permit.location)}</dd>` : ''}`
+    : '<dt>Sijainti</dt><dd>Kerro taso, lähin pilari ja lähin ovi. Katso numerot seiniltä ja pilareista.</dd>'}
+      <dt>Mitä tapahtui</dt><dd>Montako loukkaantunutta, onko vaaraa muille</dd>
+    </dl></div>
+    ${steps.length ? `<div class="sos-howto"><h3>Toimi näin</h3><ol class="sos-steps">${steps.map((s) => `<li>${esc(s.replace(/^\d+[.)]\s*/, ''))}</li>`).join('')}</ol></div>` : ''}
+    <div class="sos-safety"><h3>Turvallisuustiedot</h3>
+      ${permit?.callpoint ? `<p>🔥 <b>Lähin palopainike:</b> ${esc(permit.callpoint)}. Jos et pysty soittamaan, paina palopainiketta: pelastuslaitos tulee paikalle.</p>`
+    : '<p>🔥 Jos et pysty soittamaan, paina lähintä palopainiketta: pelastuslaitos tulee paikalle.</p>'}
+      ${permit?.safety_points?.length ? `<table class="ftable sos-points"><tbody>${permit.safety_points.map((i) => `<tr><td>${esc(SAFETY_LABELS[i.key] || SAFETY_LABELS[i.type] || i.type)}</td>
+        <td><b>${esc(i.label || '')}</b>${i.cell ? ` · ${esc(i.cell)}` : ''}${i.note ? ` <span class="muted small">${esc(i.note)}</span>` : ''}</td><td class="nowrap">${Number.isFinite(i.meters) ? `~${Math.round(i.meters)} m` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${cust.safety ? `<p style="white-space:pre-wrap">${linkPhones(esc(cust.safety))}</p>` : ''}
+      ${permit?.approver_name ? `<p>Luvan myöntäjä: <b>${esc(permit.approver_name)}</b> ${callLink(permit.approver_name, permit.approver_phone)}</p>` : ''}
+    </div>
+    <div class="panel sos-send"><h2>Hälytys valvomoon ja vuoromestarille</h2>
+      ${!ME ? '<div class="alert warn">Kirjaudu sisään, niin voit lähettää hälytyksen sovelluksessa. Soita silti heti hätänumeroon.</div>' : `
+      <div class="sos-where">
+        ${c.permits.map((p) => `<label class="check"><input type="radio" name="sosWhere" value="${p.id}" ${!sos.elsewhere && Number(sos.permitId) === p.id ? 'checked' : ''} ${sent ? 'disabled' : ''}> Olen työkohteessa: ${esc(p.number || '')} ${esc(p.title)}</label>`).join('')}
+        <label class="check"><input type="radio" name="sosWhere" value="" ${sos.elsewhere ? 'checked' : ''} ${sent ? 'disabled' : ''}> Olen muualla</label>
+      </div>
+      ${sos.elsewhere ? `<div class="grid cols-3 sos-loc">
+        <div class="field"><label>Taso</label><input data-sos-f="loc_level" ${sent ? 'disabled' : ''}></div>
+        <div class="field"><label>Pilari</label><input data-sos-f="loc_pillar" placeholder="esim. L/24" ${sent ? 'disabled' : ''}></div>
+        <div class="field"><label>Lähin ovi</label><input data-sos-f="loc_door" ${sent ? 'disabled' : ''}></div></div>` : ''}
+      <div class="kind-btns sos-kinds" role="group" aria-label="Mitä tapahtui (valinnainen)">${Object.entries(c.kinds || SOS_DEFAULT.kinds).map(([k, l]) => `<button type="button" class="btn ${sos.kind === k ? 'on' : ''}" data-sos-kind="${k}" ${sent ? 'disabled' : ''}>${esc(l)}</button>`).join('')}</div>
+      <div class="field"><input data-sos-f="note" placeholder="Lisätieto (valinnainen)" maxlength="500" ${sent ? 'disabled' : ''}></div>
+      ${sent ? sosStatus(a) : sos.sending ? '<div class="alert info"><b>Lähetetään hälytystä…</b></div>' : `
+        ${sos.error ? `<div class="alert danger" role="alert"><b>Hälytys EI lähtenyt valvomoon.</b> Soita hätänumeroon. ${esc(sos.error)} Yritetään uudelleen…</div>` : ''}
+        <div class="slide" id="sosSlide" role="slider" tabindex="0" aria-label="Liu'uta oikealle lähettääksesi hälytyksen" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span class="slide-label">Liu'uta oikealle: lähetä hälytys →</span><span class="slide-thumb" aria-hidden="true">🆘</span></div>
+        <p class="hint">Hälytys lähtee vasta, kun liu'utat kytkimen loppuun asti. Vahingossa lähtenyt hälytys voidaan perua.</p>`}`}
+    </div>
+    <p class="small muted sos-note">LOCKOUT ei korvaa hätänumeroon soittamista. Sovelluksen ilmoitus voi viivästyä, jos puhelin on äänettömällä tai verkko ei toimi.</p>
+  </div>`;
+  if (!el.isConnected) { document.body.appendChild(el); document.body.classList.add('sos-open'); }
+  $$('[data-sos-f]', el).forEach((i) => { if (keep[i.dataset.sosF] !== undefined) i.value = keep[i.dataset.sosF]; else if (sent && a) i.value = a[i.dataset.sosF] || ''; });
+  $('[data-sos-close]', el).onclick = closeSos;
+  $('#sosCust', el)?.addEventListener('change', (e) => { sos.customerId = Number(e.target.value); renderSos(); });
+  $$('input[name=sosWhere]', el).forEach((r) => (r.onchange = () => { sos.elsewhere = !r.value; if (r.value) sos.permitId = Number(r.value); renderSos(); }));
+  $$('[data-sos-kind]', el).forEach((b) => (b.onclick = () => { sos.kind = sos.kind === b.dataset.sosKind ? null : b.dataset.sosKind; renderSos(); }));
+  $('#sosCancel', el)?.addEventListener('click', sosCancel);
+  const slide = $('#sosSlide', el);
+  if (slide) bindSlide(slide, sendSos);
+}
+function sosStatus(a) {
+  if (a.status === 'cancelled') return `<div class="alert warn" role="status"><b>Hälytys peruttu</b> ${fmtTime(a.ended_at)}${a.ended_by_name ? ` (${esc(a.ended_by_name)})` : ''}: ${esc(a.end_reason || '')}. Vastaanottajat saivat tiedon perumisesta.</div>`;
+  if (a.status === 'closed') return `<div class="alert ok" role="status"><b>Tilanne merkitty päättyneeksi</b> ${fmtTime(a.ended_at)}${a.ended_by_name ? ` (${esc(a.ended_by_name)})` : ''}: ${esc(a.end_reason || '')}</div>`;
+  return `<div class="alert ok" role="status"><b>✔ Hälytys lähetetty klo ${fmtTime(a.created_at)}</b> ${a.recipients?.length ? `${a.recipients.length} vastaanottajalle ja valvomonäytölle.` : 'valvomonäytölle.'}
+      ${a.acks?.length ? `<ul class="sos-acks">${a.acks.map((k) => `<li><b>${esc(k.name)}</b> näki hälytyksen ja on tulossa (${fmtTime(k.at)}) ${callLink(k.name, k.phone)}</li>`).join('')}</ul>` : '<div>Odotetaan, että joku kuittaa hälytyksen nähdyksi…</div>'}</div>
+    <button class="btn danger big wide" id="sosCancel">Peru hälytys (vahinko)</button>`;
+}
+/** Liukukytkin: hälytys lähtee vasta, kun peukalo viedään loppuun asti. Toimii myös näppäimistöllä (→ / End). */
+function bindSlide(track, done) {
+  const thumb = $('.slide-thumb', track);
+  let x = 0, start = null;
+  const max = () => track.clientWidth - thumb.offsetWidth - 8;
+  const set = (v, anim) => { x = Math.max(0, Math.min(v, max())); thumb.style.transition = anim ? 'transform .2s' : 'none'; thumb.style.transform = `translateX(${x}px)`; track.setAttribute('aria-valuenow', Math.round((x / max()) * 100)); };
+  const finish = () => { if (x >= max() * 0.92) { set(max()); done(); } else set(0, true); };
+  track.addEventListener('pointerdown', (e) => { if (!e.target.closest('.slide-thumb')) return; start = e.clientX - x; thumb.setPointerCapture(e.pointerId); e.preventDefault(); });
+  track.addEventListener('pointermove', (e) => { if (start !== null) set(e.clientX - start); });
+  const up = () => { if (start === null) return; start = null; finish(); };
+  track.addEventListener('pointerup', up); track.addEventListener('pointercancel', () => { start = null; set(0, true); });
+  track.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight') { e.preventDefault(); set(x + max() / 4, true); if (x >= max()) done(); }
+    else if (e.key === 'End') { e.preventDefault(); set(max(), true); done(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'Home') { e.preventDefault(); set(0, true); }
+  });
+}
+async function sendSos() {
+  if (!sos || sos.sending || sos.alarm) return;
+  clearTimeout(sos.retry);
+  const v = Object.fromEntries($$('#sosView [data-sos-f]').map((i) => [i.dataset.sosF, i.value.trim()]));
+  sos.clientId ||= (crypto.randomUUID?.() || String(Date.now()) + Math.random());
+  const permit = sosPermit();
+  const body = { client_id: sos.clientId, kind: sos.kind, note: v.note, permit_id: permit?.id ?? null, customer_id: permit?.org_id ?? sos.customerId, elsewhere: sos.elsewhere,
+    ...(sos.elsewhere ? { loc_level: v.loc_level, loc_pillar: v.loc_pillar, loc_door: v.loc_door } : {}) };
+  sos.sending = true; sos.error = null; renderSos();
+  try {
+    const a = await api('api/alarms', { method: 'POST', body });
+    if (!sos) return;
+    sos.alarm = a; sos.sending = false;
+    navigator.vibrate?.(200);
+  } catch (e) {
+    if (!sos) return;
+    sos.sending = false;
+    sos.error = e.status ? e.message + '.' : 'Ei yhteyttä palvelimeen.';
+    // Sama client_id: uusinta ei tee toista hälytystä, vaikka edellinen olisi ehtinyt perille
+    if (!e.status || e.status >= 500) sos.retry = setTimeout(sendSos, 5000);
+  }
+  renderSos();
+}
+async function sosCancel() {
+  const a = sos?.alarm;
+  if (!a || !confirm('Perutaanko hälytys? Vastaanottajat ja valvomo saavat tiedon, että hälytys lähti vahingossa.')) return;
+  const r = await act(() => api(`api/alarms/${a.id}/cancel`, { method: 'POST', body: { reason: 'Lähetetty vahingossa' } }), 'Hälytys peruttu');
+  if (r && sos) { sos.alarm = r; renderSos(); }
+}
+
+// Vastaanottajan hälytys: koko näytön ilmoitus, ääni ja värinä, kunnes kuitataan tai suljetaan
+const incoming = new Map(); // id -> { alarm, muted }
+let beepTimer = null, audioCtx = null;
+function beep() {
+  try {
+    audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'square'; o.frequency.value = 880; g.gain.value = 0.15;
+    o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.35);
+  } catch { /* selain esti äänen */ }
+  navigator.vibrate?.([300, 150, 300]);
+}
+function updateBeep() {
+  const loud = [...incoming.values()].some((x) => x.alarm.status === 'open' && !x.muted && !x.alarm.acks?.some((k) => k.user_id === ME?.user.id));
+  if (loud && !beepTimer) { beep(); beepTimer = setInterval(beep, 1500); }
+  if (!loud && beepTimer) { clearInterval(beepTimer); beepTimer = null; }
+}
+function showIncoming(alarm) {
+  const cur = incoming.get(alarm.id);
+  incoming.set(alarm.id, { alarm, muted: cur?.muted || false });
+  renderIncoming();
+}
+function renderIncoming() {
+  let el = $('#alarmIn');
+  const list = [...incoming.values()];
+  if (!list.length) { el?.remove(); updateBeep(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'alarmIn'; el.className = 'alarm-in noprint'; el.setAttribute('role', 'alertdialog'); el.setAttribute('aria-label', 'Avunpyyntö'); document.body.appendChild(el); }
+  el.innerHTML = list.map(({ alarm: a }) => {
+    const mine = a.acks?.some((k) => k.user_id === ME?.user.id);
+    const open = a.status === 'open';
+    return `<div class="alarm-card ${open ? 'open' : 'ended'}">
+      <div class="alarm-head">${open ? `🚨 APUA PYYDETTY${a.kind_label ? ': ' + esc(a.kind_label) : ''}` : a.status === 'cancelled' ? 'Hälytys peruttu' : 'Hälytys päättynyt'} <span class="small">klo ${fmtTime(a.created_at)}</span></div>
+      ${!open ? `<p><b>${esc(a.end_reason || '')}</b> ${fmtTime(a.ended_at)}${a.ended_by_name ? `, ${esc(a.ended_by_name)}` : ''}. ${a.status === 'cancelled' ? 'Varmista tarvittaessa soittamalla.' : ''}</p>` : ''}
+      <dl class="kv">
+        <dt>Pyytäjä</dt><dd><b>${esc(a.user.name)}</b> <span class="small">${esc(a.user.org_name)}</span> ${callLink(a.user.name, a.user.phone)}</dd>
+        ${a.permit ? `<dt>Työ</dt><dd><a href="#/permits/${a.permit.id}">${esc(a.permit.number || '')} ${esc(a.permit.title)}</a>${a.permit.eq_position ? ` · ${esc(a.permit.eq_position)}` : ''}${a.permit.plant_name ? ` · ${esc(a.permit.plant_name)}` : ''}</dd>` : ''}
+        <dt>Sijainti</dt><dd><b>${esc(a.location || 'ei annettu')}</b>${a.elsewhere && a.permit ? ' <span class="small">(ei luvan työkohteessa)</span>' : ''}</dd>
+        ${a.note ? `<dt>Lisätieto</dt><dd>${esc(a.note)}</dd>` : ''}
+        ${a.acks?.length ? `<dt>Tulossa</dt><dd>${a.acks.map((k) => esc(k.name)).join(', ')}</dd>` : ''}
+      </dl>
+      <div class="actions">
+        ${open && !mine ? `<button class="btn big ok" data-ack="${a.id}">✔ Nähty, olen tulossa</button>` : ''}
+        <a class="btn big" href="#/alarms/${a.id}" data-in-close="${a.id}">Avaa</a>
+        <button class="btn big ghost" data-in-close="${a.id}">Sulje</button>
+      </div></div>`;
+  }).join('');
+  $$('[data-ack]', el).forEach((b) => (b.onclick = async () => { const r = await act(() => api(`api/alarms/${b.dataset.ack}/ack`, { method: 'POST' }), 'Kuitattu: pyytäjä näkee, että olet tulossa'); if (r) showIncoming(r); }));
+  $$('[data-in-close]', el).forEach((b) => b.addEventListener('click', () => { incoming.delete(Number(b.dataset.inClose)); renderIncoming(); }));
+  updateBeep();
+}
+function onAlarmUpdate(a) {
+  // Oma hälytys: päivitä hälytysnäkymä (kuittaukset, peruutus)
+  if (a.user?.id === ME?.user.id) {
+    if (sos && (!sos.alarm || sos.alarm.id === a.id)) { sos.alarm = a; renderSos(); }
+    return;
+  }
+  if (incoming.has(a.id) || (a.status === 'open' && !a.acks?.some((k) => k.user_id === ME?.user.id))) showIncoming(a);
+}
+async function checkPendingAlarms() {
+  const list = await api('api/alarms?pending=1').catch(() => []);
+  list.forEach(showIncoming);
+}
+
+const ALARM_STATUS = { open: ['Avoin', 'danger solid'], cancelled: ['Peruttu', 'muted'], closed: ['Päättynyt', 'ok'] };
+async function viewAlarms() {
+  const list = await api('api/alarms');
+  main(`<div class="topbar"><h1>🆘 Hälytykset</h1><button class="btn" id="learn">Hätätilanteen ohjeet</button></div>
+    <p class="muted">Kaikki sovelluksesta lähetetyt avunpyynnöt, kuittaukset ja peruutukset jäävät tähän lokiin.</p>
+    <div class="panel table-wrap"><table><thead><tr><th>Aika</th><th>Tila</th><th>Pyytäjä</th><th>Työ</th><th>Sijainti</th><th>Kuitannut</th></tr></thead><tbody>
+    ${list.map((a) => `<tr data-href="#/alarms/${a.id}"><td class="nowrap">${fmt(a.created_at)}</td><td>${tag(ALARM_STATUS[a.status][0], ALARM_STATUS[a.status][1])}${a.kind_label ? ' ' + esc(a.kind_label) : ''}</td>
+      <td>${esc(a.user.name)} <span class="muted small">${esc(a.user.org_name)}</span></td><td>${a.permit ? esc(`${a.permit.number || ''} ${a.permit.title}`) : '–'}</td>
+      <td>${esc(a.location || '–')}</td><td>${esc(a.acks.map((k) => k.name).join(', ') || '–')}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Ei hälytyksiä.</td></tr>'}</tbody></table></div>`);
+  $('#learn').onclick = () => openSos({ learn: true });
+}
+async function viewAlarm(id) {
+  const a = await api(`api/alarms/${id}`);
+  const mine = a.user.id === ME.user.id;
+  const acked = a.acks.some((k) => k.user_id === ME.user.id);
+  main(`${backBtn('#/alarms')}<div class="topbar"><h1>🆘 Hälytys ${fmt(a.created_at)}</h1>${tag(ALARM_STATUS[a.status][0], ALARM_STATUS[a.status][1])}</div>
+    <div class="actions" style="margin-bottom:1rem">
+      ${a.status === 'open' && !mine && !acked ? '<button class="btn ok big" id="ack">✔ Nähty, olen tulossa</button>' : ''}
+      ${a.status === 'open' && !mine ? '<button class="btn big" id="close">Tilanne ohi</button>' : ''}
+      ${a.status === 'open' && (mine || isManager()) ? '<button class="btn danger big" id="cancel">Peru hälytys (vahinko)</button>' : ''}
+    </div>
+    <div class="grid cols-2"><div class="panel"><h3>Avunpyyntö</h3><dl class="kv">
+      <dt>Pyytäjä</dt><dd><b>${esc(a.user.name)}</b> <span class="muted small">${esc(a.user.org_name)}</span> ${callLink(a.user.name, a.user.phone)}</dd>
+      <dt>Mitä tapahtui</dt><dd>${esc(a.kind_label || 'ei valittu')}</dd>
+      <dt>Työ</dt><dd>${a.permit ? `<a href="#/permits/${a.permit.id}">${esc(a.permit.number || '')} ${esc(a.permit.title)}</a>` : '–'}</dd>
+      <dt>Sijainti</dt><dd><b>${esc(a.location || 'ei annettu')}</b>${a.elsewhere && a.permit ? ' (ei luvan työkohteessa)' : ''}</dd>
+      ${a.note ? `<dt>Lisätieto</dt><dd>${esc(a.note)}</dd>` : ''}
+      <dt>Tehdas</dt><dd>${esc(a.customer_name)}</dd>
+    </dl></div>
+    <div class="panel"><h3>Tapahtumat</h3><ul class="timeline">
+      <li>${fmtTime(a.created_at)} Hälytys lähetetty ${a.recipients.length} vastaanottajalle ja valvomonäytölle</li>
+      ${a.acks.map((k) => `<li>${fmtTime(k.at)} <b>${esc(k.name)}</b> näki hälytyksen ja on tulossa ${callLink(k.name, k.phone)}</li>`).join('')}
+      ${a.ended_at ? `<li>${fmtTime(a.ended_at)} ${a.status === 'cancelled' ? 'Peruttu' : 'Tilanne ohi'}${a.ended_by_name ? `: ${esc(a.ended_by_name)}` : ''}. ${esc(a.end_reason || '')}</li>` : ''}
+    </ul></div></div>`);
+  const reload = () => viewAlarm(id);
+  $('#ack')?.addEventListener('click', async () => { if (await act(() => api(`api/alarms/${id}/ack`, { method: 'POST' }), 'Kuitattu')) reload(); });
+  $('#close')?.addEventListener('click', async () => { const reason = prompt('Miten tilanne hoidettiin?', 'Apu paikalla, tilanne hoidettu'); if (reason !== null && await act(() => api(`api/alarms/${id}/close`, { method: 'POST', body: { reason } }), 'Hälytys päätetty')) reload(); });
+  $('#cancel')?.addEventListener('click', async () => { if (confirm('Perutaanko hälytys? Vastaanottajat saavat tiedon.') && await act(() => api(`api/alarms/${id}/cancel`, { method: 'POST', body: { reason: mine ? 'Lähetetty vahingossa' : `Perunut ${ME.user.name}` } }), 'Hälytys peruttu')) reload(); });
+}
+
+/** Asetukset: asiakkaan oma hälytysprotokolla. */
+function alarmSettingsPanel(users) {
+  const s = ME.org.settings || {};
+  const roles = s.alarmRoles || [];
+  const picked = new Set(s.alarmUsers || []);
+  return `<form class="panel" id="alarmf"><h3>🆘 Hälytä apua</h3>
+    <p class="hint">Näytetään jokaiselle käyttäjälle punaisesta Hälytä apua -painikkeesta ja luvan turvallisuustiedoista. Sovellus ei korvaa hätänumeroon soittamista.</p>
+    <div class="field"><label>Soitettavat numerot (yksi riville: numero ja nimi). Ensimmäinen on isoin painike.</label>
+      <textarea name="numbers" rows="3" placeholder="112 Yleinen hätänumero">${esc((s.alarmNumbers || []).map((n) => `${n.number} ${n.label}`.trim()).join('\n'))}</textarea>
+      <div class="hint">Esim. ensin tehtaan palokunta tai vartiointi, sitten 112.</div></div>
+    <div class="field"><label>Tehtaan osoite ja portti hätäkeskukselle</label><input name="address" value="${esc(s.alarmAddress || '')}" placeholder="Tehtaantie 1, Kaupunki. Ambulanssi portille 3."></div>
+    <div class="field"><label>Toimintaohje hätätilanteessa (yksi vaihe riville)</label><textarea name="instructions" rows="6">${esc(s.alarmInstructions || '')}</textarea></div>
+    <div class="field"><label>Turvallisuustiedot tutustuttavaksi</label><textarea name="safety" rows="4" placeholder="Kokoontumispaikka, poistumisreitit, sammutuskalusto, ensiapupisteet">${esc(s.alarmSafetyInfo || '')}</textarea></div>
+    <h4>Kuka saa hälytyksen</h4>
+    <p class="hint">Lisäksi aina luvan myöntäjä ja laatija sekä valvomonäyttö.</p>
+    <div class="checks">${[['supervisor', 'Työnjohtajat (vuoromestarit)'], ['admin', 'Pääkäyttäjät'], ['operator', 'Operaattorit'], ['engineer', 'Tuotannon insinöörit']].map(([r, l]) =>
+    `<label class="check"><input type="checkbox" data-alarm-role value="${r}" ${roles.includes(r) ? 'checked' : ''}> ${l}</label>`).join('')}
+      <label class="check"><input type="checkbox" name="contractor" ${s.alarmContractor !== false ? 'checked' : ''}> Luvan työnsuorittajan (urakoitsijan) pääkäyttäjä</label></div>
+    ${users.length ? `<details style="margin-top:.5rem"><summary>Nimetyt henkilöt (${picked.size})</summary><div class="checks">${users.filter((u) => u.active).map((u) =>
+    `<label class="check"><input type="checkbox" data-alarm-user value="${u.id}" ${picked.has(u.id) ? 'checked' : ''}> ${esc(u.name)} <span class="muted small">${esc(ROLES[u.role])}${u.phone ? '' : ' · ei puhelinnumeroa'}</span></label>`).join('')}</div></details>` : ''}
+    <div class="actions" style="margin-top:.8rem"><button class="btn primary">Tallenna</button><button type="button" class="btn" id="alarmPreview">Esikatsele</button></div></form>`;
+}
+function bindAlarmSettings() {
+  const f = $('#alarmf');
+  if (!f) return;
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const numbers = f.numbers.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+      const m = l.match(/^(\+?[\d ]*\d)\s*(.*)$/);
+      return m ? { number: m[1].trim(), label: m[2].replace(/^[-–:,]\s*/, '') } : { number: '', label: l };
+    });
+    if (numbers.some((n) => !n.number)) return toast('Aloita jokainen rivi puhelinnumerolla, esim. "112 Yleinen hätänumero"', 'warning');
+    const settings = { alarmNumbers: numbers, alarmAddress: f.address.value, alarmInstructions: f.instructions.value, alarmSafetyInfo: f.safety.value, alarmContractor: f.contractor.checked,
+      alarmRoles: $$('[data-alarm-role]', f).filter((c) => c.checked).map((c) => c.value), alarmUsers: $$('[data-alarm-user]', f).filter((c) => c.checked).map((c) => Number(c.value)) };
+    if (await act(() => api('api/org', { method: 'PUT', body: { settings } }), 'Hälytysprotokolla tallennettu')) { f.removeAttribute('data-dirty'); await refreshMe(); await refreshSosCtx(); viewSettings(); }
+  };
+  $('#alarmPreview').onclick = () => openSos({ learn: true });
+}
+
 // ======================= PWA ja push =======================
 const b64ToU8 = (b64) => { const p = '='.repeat((4 - (b64.length % 4)) % 4); const raw = atob((b64 + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...raw].map((c) => c.charCodeAt(0))); };
 async function enablePush() {
@@ -2036,9 +2373,12 @@ async function boot() {
   renderShell();
   connectEvents();
   route();
+  refreshSosCtx();
+  checkPendingAlarms();
   // Push-tilaus uusitaan hiljaa, jos lupa on jo annettu
   if ('Notification' in window && Notification.permission === 'granted' && 'serviceWorker' in navigator) {
     navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((s) => s && api('api/push/subscribe', { method: 'POST', body: s.toJSON() })).catch(() => {});
   }
 }
+mountSos(); // Hälytä apua näkyy aina, myös ennen kirjautumista ja ilman verkkoa
 boot();

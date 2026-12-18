@@ -33,7 +33,7 @@ const BASE = {
   label: 'Työkohteen vaaranarviointi ja työlupa',
   sections: [
     { key: 'info', title: 'Työkohteen tarkenteet', kind: 'fields', items: [
-      ['level', 'Taso / kerros'], ['door', 'Lähin ovi'], ['pillar', 'Pilari nro'],
+      ['level', 'Taso / kerros'], ['pillar', 'Pilari nro / pilariväli'], ['door', 'Lähin ovi'], ['callpoint', 'Lähin palopainike'],
       ['supervisor', 'Työnsuorittajien esimies / yhteyshenkilö ja puhelin'],
       ['daily', 'Lupa voimassa päivittäin klo (esim. 7–15.30)'],
     ] },

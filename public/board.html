@@ -26,11 +26,20 @@
   .big { font-size: 1.4rem; font-weight: 800; }
   .conn { width: 12px; height: 12px; border-radius: 50%; background: var(--danger); display: inline-block; }
   .conn.on { background: var(--ok); }
+  /* Hälytä apua: avoin hälytys vilkkuu punaisena koko näytön levyisenä */
+  .alarm { border: 4px solid var(--danger); border-radius: 3px; padding: 1rem 1.3rem; margin-bottom: 1.2rem; background: var(--panel); }
+  .alarm.open { animation: blink 1.2s infinite; }
+  .alarm.ended { border-color: var(--border); opacity: .85; }
+  .alarm .h { font-size: 2rem; font-weight: 800; }
+  .alarm.open .h { color: var(--danger); }
+  .alarm .loc { font-size: 1.6rem; font-weight: 700; }
+  @media (prefers-reduced-motion: reduce) { .alarm.open { animation: none; } }
 </style>
 </head>
 <body>
 <div class="bwrap">
   <div class="bhead"><img src="icon.svg" width="44" alt=""><h1 id="org">Voimassa olevat työt</h1><span class="conn" id="conn" title="Yhteys"></span><span class="clock" id="clock"></span></div>
+  <div id="alarms" role="alert"></div>
   <div id="summary" class="grid cols-4" style="margin-bottom:1.2rem"></div>
   <div class="bgrid">
     <div><h2>Työluvat</h2><div class="bcards" id="permits"></div></div>
@@ -50,6 +59,13 @@ async function load() {
   if (!r.ok) { document.body.innerHTML = '<h1 style="padding:2rem">Tuntematon näyttö. Tarkista osoite.</h1>'; return; }
   const d = await r.json();
   document.getElementById('org').textContent = `${d.org} – voimassa olevat työt`;
+  const tm = (iso) => iso ? new Date(iso).toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' }) : '';
+  document.getElementById('alarms').innerHTML = (d.alarms || []).map((a) => `<div class="alarm ${a.status === 'open' ? 'open' : 'ended'}">
+    <div class="h">${a.status === 'open' ? `🚨 APUA PYYDETTY${a.kind_label ? ': ' + esc(a.kind_label) : ''}` : a.status === 'cancelled' ? 'Hälytys peruttu' : 'Hälytys päättynyt'} <span class="m">klo ${tm(a.created_at)}</span></div>
+    <div class="loc">${esc(a.location || 'Sijaintia ei annettu')}</div>
+    <div>${a.permit ? `${esc(a.permit.number || '')} <b>${esc(a.permit.title)}</b>${a.permit.eq_position ? ' · ' + esc(a.permit.eq_position) : ''} · ` : ''}👷 ${esc(a.user.name)} (${esc(a.user.org_name)})${a.user.phone ? ' 📞 ' + esc(a.user.phone) : ''}${a.note ? ' · ' + esc(a.note) : ''}</div>
+    <div>${a.status === 'open' ? (a.acks.length ? `✔ Tulossa: ${a.acks.map((k) => esc(k.name)).join(', ')}` : '<b>Kukaan ei ole vielä kuitannut hälytystä</b>')
+      : `${esc(a.end_reason || '')} ${tm(a.ended_at)}${a.ended_by_name ? ', ' + esc(a.ended_by_name) : ''}`}</div></div>`).join('');
   const active = d.permits.filter((p) => p.status === 'approved');
   const expired = active.filter((p) => p.expired).length, expiring = active.filter((p) => p.expiring).length;
   document.getElementById('summary').innerHTML = `
@@ -62,7 +78,7 @@ async function load() {
     return `<div class="bc ${cls}">
       <div class="m">${TYPES[p.type]}${(p.addons || []).map((a) => ' + ' + esc(a)).join('')} · ${esc(p.number)}${p.eq_position ? ' · ' + esc(p.eq_position) : ''}</div>
       <div class="t">${esc(p.title)}</div>
-      <div class="m">${esc(p.plant_name || '')}${p.location ? ' · ' + esc(p.location) : ''}</div>
+      <div class="m">${esc(p.plant_name || '')}${p.location ? ' · ' + esc(p.location) : ''}${[p.level && 'taso ' + p.level, p.pillar && 'pilari ' + p.pillar, p.door && 'ovi ' + p.door].filter(Boolean).map((x) => ' · ' + esc(x)).join('')}</div>
       <div>👷 ${esc(p.workers || '–')}${p.contractor_name ? ` <span class="m">(${esc(p.contractor_name)})</span>` : ''}</div>
       <div>${p.status === 'waiting_net' ? '<span class="tag violet">Odottaa NET-tilaa</span>' : `⏱ ${t(p.valid_from)} – <b>${t(p.valid_to)}</b>`}
         ${p.expired ? ' <span class="tag solid danger">VANHENTUNUT</span>' : p.expiring ? ' <span class="tag warn">Vanhenee pian</span>' : ''}

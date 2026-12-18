@@ -1,5 +1,5 @@
 // LOCKOUT service worker: sovelluskuoren välimuisti ja push-ilmoitukset
-const CACHE = 'tyolupa-v5';
+const CACHE = 'tyolupa-v6';
 // Kaikki polut suhteessa service workerin sijaintiin, jotta sovellus toimii myös alipolussa (esim. /NET/)
 const BASE = new URL('./', self.location).pathname;
 const SHELL = ['', 'index.html', 'app.js', 'styles.css', 'icon.svg', 'manifest.webmanifest'].map((p) => BASE + p);
@@ -19,7 +19,7 @@ self.addEventListener('push', (e) => {
   try { d = e.data.json(); } catch { d = { title: 'LOCKOUT', body: e.data?.text() }; }
   e.waitUntil(self.registration.showNotification(d.title || 'LOCKOUT', {
     body: d.body || '', icon: BASE + 'icon-192.png', badge: BASE + 'icon-192.png', tag: d.link || undefined,
-    requireInteraction: d.level === 'danger', vibrate: d.level === 'danger' ? [300, 100, 300, 100, 300] : [100],
+    requireInteraction: d.level === 'danger', renotify: d.level === 'danger', vibrate: d.level === 'danger' ? [500, 150, 500, 150, 500, 150, 500] : [100],
     data: { link: d.link || '#/' },
   }));
 });

@@ -10,14 +10,17 @@ const hash = (pw) => { const s = crypto.randomBytes(16).toString('hex'); return 
 const PW = hash('demo1234');
 const iso = (h) => new Date(Date.now() + h * 3600000).toISOString();
 
-const cust = q.run(`INSERT INTO orgs (name,kind,business_id,join_code,display_token,settings) VALUES ('Esimerkki Tehdas Oy','customer','1234567-8','TEHDAS01','demo-naytto',?)`, JSON.stringify(DEFAULT_SETTINGS)).lastInsertRowid;
+// Hälytä apua: tehtaan oma palokunta ensin, sitten 112 (asiakkaan protokolla)
+const SETTINGS = { ...DEFAULT_SETTINGS, alarmNumbers: [{ label: 'Tehtaan palokunta (24 h)', number: '020 555 0112' }, { label: 'Yleinen hätänumero', number: '112' }],
+  alarmAddress: 'Teollisuustie 1, 00100 Esimerkkilä. Ambulanssi pääportille 1.', alarmSafetyInfo: 'Kokoontumispaikka: pääportin parkkipaikka.\nKaasuhälytyksessä poistu tuulen yläpuolelle.\nValvomo 020 555 0100' };
+const cust = q.run(`INSERT INTO orgs (name,kind,business_id,join_code,display_token,settings) VALUES ('Esimerkki Tehdas Oy','customer','1234567-8','TEHDAS01','demo-naytto',?)`, JSON.stringify(SETTINGS)).lastInsertRowid;
 const cont = q.run(`INSERT INTO orgs (name,kind,business_id,join_code) VALUES ('Asennus ja Huolto Oy','contractor','8765432-1','ASENNUS1')`).lastInsertRowid;
 q.run(`INSERT INTO org_links (customer_id,contractor_id) VALUES (?,?)`, cust, cont);
 
 const user = (org, email, name, role, pw = PW, phone = null) => q.run(`INSERT INTO users (org_id,email,name,role,password_hash,phone) VALUES (?,?,?,?,?,?)`, org, email, name, role, pw, phone).lastInsertRowid;
-const admin = user(cust, 'admin@demo.fi', 'Anna Admin', 'admin');
-const tj = user(cust, 'tj@demo.fi', 'Timo Työnjohtaja', 'supervisor');
-const op = user(cust, 'valvomo@demo.fi', 'Olli Operaattori', 'operator');
+const admin = user(cust, 'admin@demo.fi', 'Anna Admin', 'admin', PW, '040 100 2000');
+const tj = user(cust, 'tj@demo.fi', 'Timo Työnjohtaja', 'supervisor', PW, '040 222 3333');
+const op = user(cust, 'valvomo@demo.fi', 'Olli Operaattori', 'operator', PW, '040 444 5555');
 const ins = user(cust, 'insinoori@demo.fi', 'Iida Insinööri', 'engineer');
 user(cont, 'urakoitsija@demo.fi', 'Ulla Urakoitsija', 'contractor_admin');
 const matti = user(cont, 'matti@demo.fi', 'Matti Asentaja', 'worker', PW, '040 123 4567');
@@ -98,12 +101,12 @@ const baseForm = (extra) => JSON.stringify({ v: 2, f: { ...allNo('a'), ...allNo(
   'd.firstaid': true, 'd.extinguisher': true, 'd.exit': true, 'd.emergency': true, ...extra } });
 const permit = q.run(`INSERT INTO permits (org_id,plant_id,equipment_id,contractor_id,number,type,work_number,title,description,location,valid_from,valid_to,requires_net,net_id,status,created_by,checklist) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   cust, plant, p101, cont, `TL-${new Date().getFullYear()}-0001`, 'general', 'WO-24017', 'Syöttövesipumpun laakerinvaihto', 'Vaihdetaan pumpun NDE- ja DE-laakerit.', 'Pumppuhalli, taso 0',
-  iso(0), iso(10), 1, net, 'waiting_net', tj, baseForm({ 'info.level': '0', 'info.door': 'O12', 'a.elec_start': 'yes', 'a.elec_start.note': 'Pumpun moottori lukitaan NET-tilassa', 'a.mech': 'yes', 'b.lifting': 'yes', 'b.lifting.note': 'Laakerit nostetaan taljalla', 'hr.lift': true, 'hr.lift.detail': 'Ketjutalja 500 kg, nostot Matti Asentaja' })).lastInsertRowid;
+  iso(0), iso(10), 1, net, 'waiting_net', tj, baseForm({ 'info.level': '0', 'info.pillar': 'L/24', 'info.door': 'O12', 'info.callpoint': 'Pilari L/22, oven O12 vieressä', 'a.elec_start': 'yes', 'a.elec_start.note': 'Pumpun moottori lukitaan NET-tilassa', 'a.mech': 'yes', 'b.lifting': 'yes', 'b.lifting.note': 'Laakerit nostetaan taljalla', 'hr.lift': true, 'hr.lift.detail': 'Ketjutalja 500 kg, nostot Matti Asentaja' })).lastInsertRowid;
 q.run(`INSERT INTO permit_workers VALUES (?,?)`, permit, matti);
 
 const hot = q.run(`INSERT INTO permits (org_id,plant_id,equipment_id,contractor_id,number,type,work_number,title,location,valid_from,valid_to,requires_net,status,created_by,approved_by,approved_at,checklist) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   cust, plant, t01, cont, `TL-${new Date().getFullYear()}-0002`, 'general', 'WO-24018', 'Kannakkeen hitsaus lauhdesäiliön viereen', 'Kattilahalli, taso +6',
-  iso(-3), iso(1.5), 0, 'approved', tj, tj, iso(-3), baseForm({ 'info.level': '+6', 'b.platform': 'yes', 'b.platform.note': 'Työtaso kaiteellinen', 'hr.hot': true,
+  iso(-3), iso(1.5), 0, 'approved', tj, tj, iso(-3), baseForm({ 'info.level': '+6', 'info.pillar': 'J/40', 'info.door': '203', 'info.callpoint': 'Pilari J/38', 'b.platform': 'yes', 'b.platform.note': 'Työtaso kaiteellinen', 'hr.hot': true,
     'h_pre.card': true, 'h_pre.alt': true, 'h_pre.inspected': true,
     ...Object.fromEntries(PFS.ADDONS.hot.sections.find((x) => x.key === 'h_haz').items.map(([k]) => [`h_haz.${k}`, 'none'])), 'h_haz.cables': 'need',
     'h_method.arc': true, 'h_safety.clean': true, 'h_safety.clean.by': 'contractor', 'h_safety.cables': true, 'h_safety.cables.by': 'contractor', 'h_safety.blankets': true, 'h_safety.blankets.by': 'contractor',
